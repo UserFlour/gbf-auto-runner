@@ -91,11 +91,15 @@ flowchart LR
 - **运行依赖**：系统内置 Microsoft Edge WebView2 Runtime（Win11 及新版 Win10 默认自带）
 - **编译环境（仅从源码编译需要）**：Go `1.25+`（**纯 Go 零 CGO**，无需安装 GCC/MinGW）
 
+### 直接下载运行（推荐）
+
+前往 [Releases 页面](https://github.com/UserFlour/gbf-auto-runner/releases/latest) 下载最新的 `gbf-auto-runner-v1.0.0-windows-amd64.zip`，解压到任意目录后直接双击 `gbf-auto-runner.exe` 即可运行。
+
 ### 从源码编译
 
 ```powershell
 # 1. 克隆仓库
-git clone https://github.com/<你的用户名>/gbf-auto-runner.git
+git clone https://github.com/UserFlour/gbf-auto-runner.git
 cd gbf-auto-runner
 
 # 2. 运行单元测试
