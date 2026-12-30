@@ -100,7 +100,9 @@ func _ICoreWebView2EnvOptsPutLanguage(this *iCoreWebView2EnvironmentOptions, val
 
 func _ICoreWebView2EnvOptsGetTargetVersion(this *iCoreWebView2EnvironmentOptions, value *uintptr) uintptr {
 	if value != nil {
-		*value = 0
+		// WebView2Loader requires a valid 4-part minimum compatible browser version string;
+		// returning NULL/empty causes CreateCoreWebView2EnvironmentWithOptions to fail with E_INVALIDARG (0x80070057).
+		*value = allocCoTaskUTF16("89.0.774.44")
 	}
 	return hrOK
 }
