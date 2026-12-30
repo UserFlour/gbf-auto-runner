@@ -395,7 +395,7 @@ func (m *PlanManager) executeAssist(ctx context.Context, cfg AssistConfig) {
 	m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
 	m.status.CurrentStep = m.status.OverallResult
 	m.appendLogLocked("救援结束：" + m.status.OverallResult)
-	doneMsg := m.status.OverallResult
+	doneMsg := buildNotifySummary(m.status.Summaries)
 	m.mu.Unlock()
 	m.fireOnComplete("GBF 救援脚本已完成", doneMsg)
 }
@@ -515,7 +515,7 @@ func (m *PlanManager) executeQueue(ctx context.Context, queue []TaskConfig) {
 	m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
 	m.status.CurrentStep = m.status.OverallResult
 	m.appendLogLocked("队列结束：" + m.status.OverallResult)
-	doneMsg := m.status.OverallResult
+	doneMsg := buildNotifySummary(m.status.Summaries)
 	m.mu.Unlock()
 	m.fireOnComplete("GBF 自发脚本已完成", doneMsg)
 }
@@ -549,6 +549,24 @@ func buildOverallResult(state string, summaries []TaskSummary) string {
 		return fmt.Sprintf("全部成功（共 %d 轮）", totalOK)
 	}
 	return fmt.Sprintf("%s（成功 %d 轮，失败 %d 轮）", state, totalOK, totalFail)
+}
+
+func buildNotifySummary(summaries []TaskSummary) string {
+	totalOK, totalFail := 0, 0
+	for _, s := range summaries {
+		totalOK += s.Succeeded
+		totalFail += s.Failed
+	}
+	var lines []string
+	lines = append(lines, fmt.Sprintf("总计：成功 %d 轮，失败 %d 轮", totalOK, totalFail))
+	for i, s := range summaries {
+		if i >= 4 {
+			lines = append(lines, fmt.Sprintf("…等共 %d 项任务", len(summaries)))
+			break
+		}
+		lines = append(lines, fmt.Sprintf("• %s：成功 %d / 失败 %d（%s）", s.Name, s.Succeeded, s.Failed, s.Status))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m *PlanManager) appendLogLocked(msg string) {
