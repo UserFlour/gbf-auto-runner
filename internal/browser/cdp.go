@@ -181,19 +181,36 @@ func (c *CDPClient) Close() error {
 }
 
 func (c *CDPClient) discoverTargetWS(ctx context.Context) (string, error) {
-	endpoint := fmt.Sprintf("http://127.0.0.1:%d/json/list", c.port)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return "", err
-	}
 	// Never route localhost CDP discovery through HTTP_PROXY / HTTPS_PROXY env vars.
 	localHTTP := &http.Client{
 		Transport: &http.Transport{Proxy: nil},
 		Timeout:   4 * time.Second,
 	}
-	resp, err := localHTTP.Do(req)
-	if err != nil {
-		return "", err
+
+	// Try IPv4 loopback first, then IPv6 loopback ([::1]) in case WebView2 bound to IPv6 localhost.
+	endpoints := []string{
+		fmt.Sprintf("http://127.0.0.1:%d/json/list", c.port),
+		fmt.Sprintf("http://[::1]:%d/json/list", c.port),
+	}
+
+	var resp *http.Response
+	var lastErr error
+	for _, endpoint := range endpoints {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		r, err := localHTTP.Do(req)
+		if err == nil {
+			resp = r
+			lastErr = nil
+			break
+		}
+		lastErr = err
+	}
+	if resp == nil {
+		return "", lastErr
 	}
 	defer resp.Body.Close()
 
