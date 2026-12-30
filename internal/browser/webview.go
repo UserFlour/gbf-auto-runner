@@ -2,6 +2,7 @@ package browser
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,26 @@ import (
 
 	webview2 "github.com/jchv/go-webview2"
 )
+
+// ResolveAvailableCDPPort returns preferred if 127.0.0.1:preferred is free,
+// otherwise allocates an available local TCP port to avoid conflicts with other apps.
+func ResolveAvailableCDPPort(preferred int) int {
+	if preferred > 0 {
+		if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", preferred)); err == nil {
+			_ = ln.Close()
+			return preferred
+		}
+	}
+	if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+		addr := ln.Addr().(*net.TCPAddr)
+		_ = ln.Close()
+		return addr.Port
+	}
+	if preferred > 0 {
+		return preferred
+	}
+	return 9222
+}
 
 // Config controls the embedded WebView2 window and CDP debugging port.
 type Config struct {

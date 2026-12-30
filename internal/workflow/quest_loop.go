@@ -332,9 +332,12 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 		currentURL, err := r.CDP.CurrentURL(ctx)
 		if err != nil {
 			consecutiveReadErrors++
+			if consecutiveReadErrors == 1 {
+				report(fmt.Sprintf("[诊断] 读取页面状态失败 (port): %v", err))
+			}
 			if consecutiveReadErrors >= 8 {
 				consecutiveReadErrors = 0
-				if markRoundFailedAndRecover("连续读取页面状态失败") {
+				if markRoundFailedAndRecover(fmt.Sprintf("连续读取页面状态失败: %v", err)) {
 					return QuestLoopResult{Succeeded: succeededRuns, Failed: failedRuns, Target: cfg.MaxRuns}, nil
 				}
 				continue

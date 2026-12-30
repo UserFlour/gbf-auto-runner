@@ -34,6 +34,9 @@ func main() {
 	flag.StringVar(&cfg.Proxy, "proxy", cfg.Proxy, "Proxy mode: empty (system), 'direct' (ignore system proxy), or proxy URL")
 	flag.Parse()
 
+	// Avoid port 9222 conflicts with Chrome/Edge/VSCode/other WebView2 instances on other machines.
+	cfg.CDPPort = browser.ResolveAvailableCDPPort(cfg.CDPPort)
+
 	_ = os.MkdirAll(filepath.Join("assets", "templates"), 0o755)
 	_ = os.MkdirAll(filepath.Join("assets", "captures"), 0o755)
 

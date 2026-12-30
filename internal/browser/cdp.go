@@ -146,6 +146,7 @@ func (c *CDPClient) Connect(ctx context.Context) error {
 	}
 
 	dialer := websocket.Dialer{
+		Proxy:            nil,
 		HandshakeTimeout: 5 * time.Second,
 	}
 	conn, _, err := dialer.DialContext(ctx, wsURL, nil)
@@ -185,7 +186,12 @@ func (c *CDPClient) discoverTargetWS(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	// Never route localhost CDP discovery through HTTP_PROXY / HTTPS_PROXY env vars.
+	localHTTP := &http.Client{
+		Transport: &http.Transport{Proxy: nil},
+		Timeout:   4 * time.Second,
+	}
+	resp, err := localHTTP.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -221,6 +227,9 @@ func (c *CDPClient) readLoop(conn *websocket.Conn, closedCh chan struct{}) {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
 			c.mu.Lock()
+			if c.conn == conn {
+				c.conn = nil
+			}
 			for id, ch := range c.pending {
 				close(ch)
 				delete(c.pending, id)
