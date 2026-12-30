@@ -1,0 +1,18 @@
+# Runtime data, browser cookies/session, logs, and build artifacts
+bin/
+dist/
+data/
+logs/
+*.exe
+*.exe~
+*.zip
+
+# Local captures & user templates
+assets/captures/
+assets/templates/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
