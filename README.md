@@ -94,7 +94,7 @@ flowchart LR
 
 ### 直接下载运行（推荐）
 
-前往 [Releases 页面](https://github.com/UserFlour/gbf-auto-runner/releases/latest) 下载最新的 `gbf-auto-runner-v1.0.0-windows-amd64.zip`，解压到任意目录后直接双击 `gbf-auto-runner.exe` 即可运行。
+前往 [Releases 页面](https://github.com/UserFlour/gbf-auto-runner/releases/latest) 下载最新的 `gbf-auto-runner-v*-windows-amd64.zip`，解压到任意目录后直接双击 `gbf-auto-runner.exe` 即可运行。
 
 ### 从源码编译
 
