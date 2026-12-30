@@ -10,17 +10,25 @@ import (
 	"sync"
 )
 
-// UISettings stores persistent WebView UI preferences such as page zoom and brightness.
+// UISettings stores persistent WebView UI preferences such as page zoom, brightness, and completion notifications.
 type UISettings struct {
-	Zoom       float64 `json:"zoom"`
-	Brightness float64 `json:"brightness"`
+	Zoom             float64 `json:"zoom"`
+	Brightness       float64 `json:"brightness"`
+	NotifyEnabled    bool    `json:"notifyEnabled"`
+	NotifySound      bool    `json:"notifySound"`
+	NotifyToast      bool    `json:"notifyToast"`
+	NotifyBringFront bool    `json:"notifyBringFront"`
 }
 
 // DefaultUISettings returns default UI preferences (100% zoom, 100% brightness).
 func DefaultUISettings() UISettings {
 	return UISettings{
-		Zoom:       1.0,
-		Brightness: 1.0,
+		Zoom:             1.0,
+		Brightness:       1.0,
+		NotifyEnabled:    false,
+		NotifySound:      true,
+		NotifyToast:      true,
+		NotifyBringFront: false,
 	}
 }
 
@@ -46,7 +54,7 @@ func NewUISettingsStore(path string) (*UISettingsStore, error) {
 		settings: DefaultUISettings(),
 	}
 	if raw, err := os.ReadFile(absPath); err == nil {
-		var loaded UISettings
+		loaded := DefaultUISettings()
 		if err := json.Unmarshal(raw, &loaded); err == nil {
 			s.settings = normalizeUISettings(loaded)
 		}
@@ -65,7 +73,7 @@ func (s *UISettingsStore) Get() UISettings {
 
 // SaveJSON parses, normalizes, and persists UI settings JSON.
 func (s *UISettingsStore) SaveJSON(raw string) (UISettings, error) {
-	var in UISettings
+	in := s.Get()
 	if err := json.Unmarshal([]byte(raw), &in); err != nil {
 		return UISettings{}, err
 	}

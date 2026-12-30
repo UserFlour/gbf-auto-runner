@@ -87,8 +87,25 @@ type PlanManager struct {
 	mu     sync.Mutex
 	doc    PlanDocument
 	assist AssistConfig
-	status LiveStatus
-	cancel context.CancelFunc
+	status     LiveStatus
+	cancel     context.CancelFunc
+	onComplete func(title, message string)
+}
+
+// SetOnComplete registers a callback invoked when a self-host or assist run completes or pauses on safety alert.
+func (m *PlanManager) SetOnComplete(fn func(title, message string)) {
+	m.mu.Lock()
+	m.onComplete = fn
+	m.mu.Unlock()
+}
+
+func (m *PlanManager) fireOnComplete(title, message string) {
+	m.mu.Lock()
+	fn := m.onComplete
+	m.mu.Unlock()
+	if fn != nil {
+		go fn(title, message)
+	}
 }
 
 // NewPlanManager initializes a PlanManager backed by planPath (e.g. data/plan.json).
@@ -333,7 +350,6 @@ func (m *PlanManager) executeAssist(ctx context.Context, cfg AssistConfig) {
 	})
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.status.Running = false
 	m.status.Mode = ""
 	m.cancel = nil
@@ -348,15 +364,20 @@ func (m *PlanManager) executeAssist(ctx context.Context, cfg AssistConfig) {
 			if len(m.status.Summaries) > 0 {
 				m.status.Summaries[0].Status = "已停止"
 			}
-		} else {
-			m.status.State = "已暂停"
-			m.status.CurrentStep = err.Error()
-			if len(m.status.Summaries) > 0 {
-				m.status.Summaries[0].Status = "已暂停"
-			}
-			m.appendLogLocked("救援中断: " + err.Error())
+			m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
+			m.mu.Unlock()
+			return
 		}
+		m.status.State = "已暂停"
+		m.status.CurrentStep = err.Error()
+		if len(m.status.Summaries) > 0 {
+			m.status.Summaries[0].Status = "已暂停"
+		}
+		m.appendLogLocked("救援中断: " + err.Error())
 		m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
+		pauseMsg := err.Error()
+		m.mu.Unlock()
+		m.fireOnComplete("GBF 救援脚本已暂停", pauseMsg)
 		return
 	}
 
@@ -374,6 +395,9 @@ func (m *PlanManager) executeAssist(ctx context.Context, cfg AssistConfig) {
 	m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
 	m.status.CurrentStep = m.status.OverallResult
 	m.appendLogLocked("救援结束：" + m.status.OverallResult)
+	doneMsg := m.status.OverallResult
+	m.mu.Unlock()
+	m.fireOnComplete("GBF 救援脚本已完成", doneMsg)
 }
 
 // Stop stops any active script queue safely.
@@ -435,6 +459,7 @@ func (m *PlanManager) executeQueue(ctx context.Context, queue []TaskConfig) {
 		}
 		if err != nil {
 			m.status.Running = false
+			m.status.Mode = ""
 			m.cancel = nil
 			if errors.Is(err, context.Canceled) {
 				m.status.State = "已停止"
@@ -442,16 +467,20 @@ func (m *PlanManager) executeQueue(ctx context.Context, queue []TaskConfig) {
 				if i < len(m.status.Summaries) {
 					m.status.Summaries[i].Status = "已停止"
 				}
-			} else {
-				m.status.State = "已暂停"
-				m.status.CurrentStep = err.Error()
-				if i < len(m.status.Summaries) {
-					m.status.Summaries[i].Status = "已暂停"
-				}
-				m.appendLogLocked("任务中断: " + err.Error())
+				m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
+				m.mu.Unlock()
+				return
 			}
+			m.status.State = "已暂停"
+			m.status.CurrentStep = err.Error()
+			if i < len(m.status.Summaries) {
+				m.status.Summaries[i].Status = "已暂停"
+			}
+			m.appendLogLocked("任务中断: " + err.Error())
 			m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
+			pauseMsg := err.Error()
 			m.mu.Unlock()
+			m.fireOnComplete("GBF 自发脚本已暂停", pauseMsg)
 			return
 		}
 
@@ -486,7 +515,9 @@ func (m *PlanManager) executeQueue(ctx context.Context, queue []TaskConfig) {
 	m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
 	m.status.CurrentStep = m.status.OverallResult
 	m.appendLogLocked("队列结束：" + m.status.OverallResult)
+	doneMsg := m.status.OverallResult
 	m.mu.Unlock()
+	m.fireOnComplete("GBF 自发脚本已完成", doneMsg)
 }
 
 func buildVisualQueue(doc PlanDocument) []TaskConfig {

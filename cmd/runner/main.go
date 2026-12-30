@@ -58,6 +58,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化脚本规划管理器失败: %v", err)
 	}
+	planMgr.SetOnComplete(func(title, msg string) {
+		host.NotifyScriptDone(title, msg)
+	})
 	host.AttachPlanController(planMgr)
 
 	// Connect to WebView2 CDP endpoint in background once the window initializes.

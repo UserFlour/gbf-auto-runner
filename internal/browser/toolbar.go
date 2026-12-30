@@ -22,9 +22,16 @@ const gbfInitJS = `(() => {
 	let pageCaptureTimer = null;
 	let currentZoom = 1.0;
 	let currentBrightness = 1.0;
+	let notifyCfg = {
+		notifyEnabled: false,
+		notifySound: true,
+		notifyToast: true,
+		notifyBringFront: false
+	};
 	let uiSaveTimer = null;
 	let zoomUISync = null;
 	let brightnessUISync = null;
+	let notifyUISync = null;
 	let drawerUISync = null;
 	let debugUISync = null;
 
@@ -176,14 +183,22 @@ const gbfInitJS = `(() => {
 		}
 	}
 
+	function buildUISettingsPayload() {
+		return JSON.stringify({
+			zoom: currentZoom,
+			brightness: currentBrightness,
+			notifyEnabled: !!notifyCfg.notifyEnabled,
+			notifySound: !!notifyCfg.notifySound,
+			notifyToast: !!notifyCfg.notifyToast,
+			notifyBringFront: !!notifyCfg.notifyBringFront
+		});
+	}
+
 	function persistUISettings() {
 		if (typeof window.__gbfUISettingsSave !== 'function') return;
 		clearTimeout(uiSaveTimer);
 		uiSaveTimer = setTimeout(() => {
-			window.__gbfUISettingsSave(JSON.stringify({
-				zoom: currentZoom,
-				brightness: currentBrightness
-			})).catch(() => {});
+			window.__gbfUISettingsSave(buildUISettingsPayload()).catch(() => {});
 		}, 150);
 	}
 
@@ -232,6 +247,13 @@ const gbfInitJS = `(() => {
 			const cfg = JSON.parse(raw);
 			if (cfg && typeof cfg.zoom === 'number') setZoom(cfg.zoom, false);
 			if (cfg && typeof cfg.brightness === 'number') setBrightness(cfg.brightness, false);
+			if (cfg) {
+				if (typeof cfg.notifyEnabled === 'boolean') notifyCfg.notifyEnabled = cfg.notifyEnabled;
+				if (typeof cfg.notifySound === 'boolean') notifyCfg.notifySound = cfg.notifySound;
+				if (typeof cfg.notifyToast === 'boolean') notifyCfg.notifyToast = cfg.notifyToast;
+				if (typeof cfg.notifyBringFront === 'boolean') notifyCfg.notifyBringFront = cfg.notifyBringFront;
+				if (typeof notifyUISync === 'function') notifyUISync(notifyCfg);
+			}
 		}).catch(() => {});
 	}
 
@@ -1047,6 +1069,47 @@ const gbfInitJS = `(() => {
 					margin-top: 4px;
 					word-break: break-all;
 				}
+				.notify-head {
+					display: flex;
+					align-items: center;
+					justify-content: space-between;
+					gap: 6px;
+					margin-bottom: 6px;
+				}
+				.notify-toggle {
+					display: inline-flex;
+					align-items: center;
+					gap: 5px;
+					cursor: pointer;
+					font-size: 12px;
+					color: #e6edf3;
+				}
+				.notify-opts {
+					display: flex;
+					flex-direction: column;
+					gap: 5px;
+					padding: 6px 8px;
+					background: #141923;
+					border: 1px solid rgba(255,255,255,0.08);
+					border-radius: 6px;
+					transition: opacity 0.15s ease;
+				}
+				.notify-opts.disabled {
+					opacity: 0.45;
+				}
+				.notify-opt {
+					display: flex;
+					align-items: center;
+					gap: 6px;
+					font-size: 11px;
+					color: #c9d1d9;
+					cursor: pointer;
+				}
+				.notify-opt input, .notify-toggle input {
+					accent-color: #388bfd;
+					cursor: pointer;
+					margin: 0;
+				}
 			</style>
 			<div class="panel">
 				<!-- 视图 1：工具主页 -->
@@ -1080,6 +1143,30 @@ const gbfInitJS = `(() => {
 							<div class="proc-meta" id="proc-meta">状态：空闲</div>
 							<div class="proc-summary" id="proc-summary" style="display:none"></div>
 							<div class="proc-logs" id="proc-logs">暂无执行日志</div>
+						</div>
+
+						<div class="card">
+							<div class="notify-head">
+								<label class="notify-toggle">
+									<input type="checkbox" id="chk-notify-en">
+									<span style="font-weight:700">脚本完成通知</span>
+								</label>
+								<button class="btn btn-sm" id="btn-notify-test" title="立即预览当前勾选的通知效果">测试</button>
+							</div>
+							<div class="notify-opts disabled" id="notify-opts">
+								<label class="notify-opt">
+									<input type="checkbox" id="chk-notify-sound" checked>
+									<span>播放提示音</span>
+								</label>
+								<label class="notify-opt">
+									<input type="checkbox" id="chk-notify-toast" checked>
+									<span>调用 Windows 通知弹窗</span>
+								</label>
+								<label class="notify-opt">
+									<input type="checkbox" id="chk-notify-front">
+									<span>自动将窗口置顶到最前</span>
+								</label>
+							</div>
 						</div>
 
 						<div class="card">
@@ -1381,8 +1468,46 @@ const gbfInitJS = `(() => {
 			syncToolEntryButton();
 		};
 
+		const chkNotifyEn = shadow.getElementById('chk-notify-en');
+		const chkNotifySound = shadow.getElementById('chk-notify-sound');
+		const chkNotifyToast = shadow.getElementById('chk-notify-toast');
+		const chkNotifyFront = shadow.getElementById('chk-notify-front');
+		const notifyOptsEl = shadow.getElementById('notify-opts');
+		const btnNotifyTest = shadow.getElementById('btn-notify-test');
+
+		notifyUISync = (cfg) => {
+			chkNotifyEn.checked = !!cfg.notifyEnabled;
+			chkNotifySound.checked = !!cfg.notifySound;
+			chkNotifyToast.checked = !!cfg.notifyToast;
+			chkNotifyFront.checked = !!cfg.notifyBringFront;
+			notifyOptsEl.classList.toggle('disabled', !cfg.notifyEnabled);
+		};
+		const onNotifyChange = () => {
+			notifyCfg.notifyEnabled = chkNotifyEn.checked;
+			notifyCfg.notifySound = chkNotifySound.checked;
+			notifyCfg.notifyToast = chkNotifyToast.checked;
+			notifyCfg.notifyBringFront = chkNotifyFront.checked;
+			notifyUISync(notifyCfg);
+			persistUISettings();
+		};
+		chkNotifyEn.addEventListener('change', onNotifyChange);
+		chkNotifySound.addEventListener('change', onNotifyChange);
+		chkNotifyToast.addEventListener('change', onNotifyChange);
+		chkNotifyFront.addEventListener('change', onNotifyChange);
+		btnNotifyTest.addEventListener('click', async () => {
+			try {
+				if (typeof window.__gbfUISettingsSave === 'function') {
+					await window.__gbfUISettingsSave(buildUISettingsPayload());
+				}
+				if (typeof window.__gbfNotifyTest === 'function') {
+					await window.__gbfNotifyTest();
+				}
+			} catch (_) {}
+		});
+
 		zoomUISync(currentZoom);
 		brightnessUISync(currentBrightness);
+		notifyUISync(notifyCfg);
 
 		function showSidebarView(v) {
 			viewHome.classList.toggle('active', v === 'home');
@@ -2391,6 +2516,13 @@ func (h *Host) installDebugToolbar() error {
 		return string(raw), err
 	}); err != nil {
 		return fmt.Errorf("bind __gbfUISettingsSave: %w", err)
+	}
+
+	if err := h.wv.Bind("__gbfNotifyTest", func() error {
+		h.TestNotification()
+		return nil
+	}); err != nil {
+		return fmt.Errorf("bind __gbfNotifyTest: %w", err)
 	}
 
 	if err := h.wv.Bind("__gbfPlanGet", func() (string, error) {
