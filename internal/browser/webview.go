@@ -117,14 +117,16 @@ func NewHost(cfg Config) (*Host, error) {
 	} else if proxy != "" && !strings.Contains(existing, "--proxy-server=") {
 		extraArgs = append(extraArgs, "--proxy-server="+proxy)
 	}
-	if len(extraArgs) > 0 {
-		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", strings.Join(extraArgs, " "))
+	joinedArgs := strings.Join(extraArgs, " ")
+	if joinedArgs != "" {
+		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", joinedArgs)
 	}
 
 	wv := webview2.NewWithOptions(webview2.WebViewOptions{
-		Debug:     cfg.Debug,
-		AutoFocus: true,
-		DataPath:  absDataDir,
+		Debug:                      cfg.Debug,
+		AutoFocus:                  true,
+		DataPath:                   absDataDir,
+		AdditionalBrowserArguments: joinedArgs,
 		WindowOptions: webview2.WindowOptions{
 			Title:  cfg.Title,
 			Width:  cfg.Width,
