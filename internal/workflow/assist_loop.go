@@ -378,17 +378,39 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			// Try exact data-raid-id selector first, then nth-of-type fallback.
 			sel := fmt.Sprintf("div#prt-search-list > div.btn-multi-raid.lis-raid.search[data-raid-id='%s']", rid)
 			if clicked, _, err := r.ClickSelector(ctx, sel, ""); err == nil && clicked {
+				currentRaidID = rid
 				return true, fmt.Sprintf("%s (HP:%d%% 人数:%d/%d BP:%d)", item.ChapterName, item.BossHPWidth, item.MemberCount, item.AssistUserLimit, item.UsedBattlePoint)
 			}
 			nthSel := fmt.Sprintf("div#prt-search-list > div.btn-multi-raid.lis-raid.search:nth-of-type(%d)", idx+1)
 			if clicked, _, err := r.ClickSelector(ctx, nthSel, ""); err == nil && clicked {
+				currentRaidID = rid
 				return true, fmt.Sprintf("%s (HP:%d%% 人数:%d/%d BP:%d)", item.ChapterName, item.BossHPWidth, item.MemberCount, item.AssistUserLimit, item.UsedBattlePoint)
 			}
 		}
 
 		// If assist_list JSON wasn't captured yet (e.g. user already on #quest/assist before starting)
-		// and no filters are active, fall back to clicking the first visible card.
+		// and no filters are active, pick the first non-blacklisted visible DOM card.
 		if len(raids) == 0 && cfg.MinBossHP == 0 && cfg.MaxMembers == 0 && cfg.MaxBP == 0 {
+			if rawIDs, err := r.CDP.Eval(ctx, `(() => {
+				return Array.from(document.querySelectorAll('div#prt-search-list > div.btn-multi-raid.lis-raid.search'))
+					.map(el => el.getAttribute('data-raid-id') || '')
+					.filter(Boolean);
+			})()`); err == nil {
+				if arr, ok := rawIDs.([]any); ok {
+					for _, v := range arr {
+						rid, _ := v.(string)
+						if rid == "" || isBlacklisted(rid) {
+							continue
+						}
+						sel := fmt.Sprintf("div#prt-search-list > div.btn-multi-raid.lis-raid.search[data-raid-id='%s']", rid)
+						if clicked, _, err := r.ClickSelector(ctx, sel, ""); err == nil && clicked {
+							currentRaidID = rid
+							return true, "列表救援房 #" + rid
+						}
+					}
+					return false, ""
+				}
+			}
 			if clicked, _, err := r.ClickSelector(ctx, "div#prt-search-list > div.btn-multi-raid.lis-raid.search", ""); err == nil && clicked {
 				return true, "列表首个救援房"
 			}
@@ -562,9 +584,14 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 					continue
 				}
 
-				addBlacklist(currentRaidID)
+				blacklistedID := currentRaidID
+				addBlacklist(blacklistedID)
 				currentRaidID = ""
-				report("[救援列表] 关闭房间已结束/满员弹窗，继续寻找下一房")
+				if blacklistedID != "" {
+					report(fmt.Sprintf("[救援列表] 房间 %s 已结束/满员，已拉黑跳过，继续寻找下一房", blacklistedID))
+				} else {
+					report("[救援列表] 关闭房间已结束/满员弹窗，继续寻找下一房")
+				}
 				_ = r.SleepJitter(ctx, 900*time.Millisecond, 300*time.Millisecond)
 				continue
 			}

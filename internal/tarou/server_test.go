@@ -40,6 +40,22 @@ func TestTarouLocalServerGuestStorageAndStats(t *testing.T) {
 		t.Fatalf("expected background.js to expose __tarouHandleExpress")
 	}
 
+	// Verify underscore-prefixed Vite chunks are embedded (requires //go:embed all:static).
+	for _, assetPath := range []string{
+		"/assets/_getPrototype-gDdH9GdO.js",
+		"/assets/_baseIteratee-BCftuYmx.js",
+		"/assets/_plugin-vue_export-helper-BDNMzG2s.js",
+	} {
+		aRes, err := client.Get(srv.BaseURL() + assetPath)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", assetPath, err)
+		}
+		_ = aRes.Body.Close()
+		if aRes.StatusCode != http.StatusOK {
+			t.Fatalf("expected HTTP 200 for %s, got %d", assetPath, aRes.StatusCode)
+		}
+	}
+
 	// 2. Verify storage auto-syncs local guest token & player UID.
 	setBody, _ := json.Marshal(map[string]any{
 		"op": "set",

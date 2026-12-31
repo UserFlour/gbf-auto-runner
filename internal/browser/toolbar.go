@@ -1683,8 +1683,9 @@ const gbfInitJS = `(() => {
 				bgFrame.style.cssText = 'position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none;left:-9999px;top:-9999px;';
 				document.body.appendChild(bgFrame);
 			}
-			// Lazy-load the visible Tarou sidePanel iframe on first switch (or immediately once ready).
-			if (tarouSideFrame && !tarouSideFrame.getAttribute('src') && tarouEndpoints.sidePanelUrl) {
+			// Load the visible Tarou sidePanel iframe only when its panel is actually shown (non-zero width),
+			// preventing Tarou's window.innerWidth/360 scaling from initializing at scale(0) while display:none.
+			if (drawerOpen && drawerMode === 'tarou' && tarouSideFrame && !tarouSideFrame.getAttribute('src') && tarouEndpoints.sidePanelUrl) {
 				tarouSideFrame.src = tarouEndpoints.sidePanelUrl;
 			}
 		}
