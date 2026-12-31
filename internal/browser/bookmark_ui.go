@@ -30,6 +30,7 @@ const bookmarkDockInitJS = `(() => {
 
 	let layout = {
 		drawerOpen: false,
+		drawerMode: 'tool',
 		scaledPanelWidth: 0,
 		zoom: 1.0
 	};
@@ -64,6 +65,16 @@ const bookmarkDockInitJS = `(() => {
 	function handleAction(item) {
 		const u = (item.url || '').trim();
 		if (!u || u === 'none') return;
+		const targetSub = !!(layout.drawerOpen && layout.drawerMode === 'sub' && typeof window.__gbfSubViewAction === 'function');
+		if (targetSub) {
+			if (u === 'reload' || u === 'back' || u === 'forward' || u === 'back&forward') {
+				window.__gbfSubViewAction(u, '').catch(() => {});
+				return;
+			}
+			const fullUrl = u.startsWith('#') ? ('https://game.granbluefantasy.jp/' + u) : u;
+			window.__gbfSubViewAction('navigate', fullUrl).catch(() => {});
+			return;
+		}
 		if (u === 'reload') { location.reload(); return; }
 		if (u === 'back') { history.back(); return; }
 		if (u === 'forward') { history.forward(); return; }
@@ -99,19 +110,28 @@ const bookmarkDockInitJS = `(() => {
 		const margin = Math.max(0, Math.min(m.w, cfg.margin | 0));
 		const peekOffset = isFull ? 0 : (m.w - margin);
 
-		// Reserve space below for the bottom-right【太郎】and【工具】buttons so bookmarks never cover them.
-		const bottomReserve = Math.round(114 / z);
+		// Reserve space below for the bottom-right【副界面】【太郎】【工具】buttons so bookmarks never cover them.
+		const bottomReserve = Math.round(164 / z);
 		dockHost.style.zoom = String(z);
 		dockHost.style.top = '0px';
 		dockHost.style.bottom = bottomReserve + 'px';
 
 		if (isRight) {
-			const rightBase = layout.drawerOpen ? Math.round(layout.scaledPanelWidth / z) : 0;
+			// In sub-view mode, the main WebView2 is already natively split to the left half,
+			// so right=0 sits cleanly along the divider without shifting into the left game screen.
+			const rightBase = (layout.drawerOpen && layout.drawerMode !== 'sub')
+				? Math.round(layout.scaledPanelWidth / z)
+				: 0;
 			dockHost.style.left = 'auto';
 			dockHost.style.right = rightBase + 'px';
 		} else {
 			dockHost.style.right = 'auto';
 			dockHost.style.left = '0px';
+		}
+
+		const subTip = dockShadow.getElementById('bm-sub-tip');
+		if (subTip) {
+			subTip.style.display = (layout.drawerOpen && layout.drawerMode === 'sub') ? 'block' : 'none';
 		}
 
 		const dyn = dockShadow.getElementById('bm-dyn-style');
@@ -167,7 +187,9 @@ const bookmarkDockInitJS = `(() => {
 		if (!dockShadow) return;
 		const rail = dockShadow.getElementById('bm-rail');
 		if (!rail) return;
+		const tipEl = dockShadow.getElementById('bm-sub-tip');
 		rail.innerHTML = '';
+		if (tipEl) rail.appendChild(tipEl);
 
 		const all = Array.isArray(state.data) ? state.data : [];
 		const parents = all.filter((it) => !it.parent).sort((a, b) => (a.index || 0) - (b.index || 0));
@@ -311,9 +333,25 @@ const bookmarkDockInitJS = `(() => {
 					cursor: pointer;
 				}
 				.sub-tab:hover { filter: brightness(1.1); }
+				.sub-tip {
+					display: none;
+					font-size: 10px;
+					font-weight: 700;
+					text-align: center;
+					padding: 3px 4px;
+					border-radius: 4px;
+					background: rgba(14, 116, 144, 0.94);
+					color: #cffafe;
+					border: 1px solid rgba(56, 189, 248, 0.65);
+					box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+					white-space: nowrap;
+					pointer-events: none;
+				}
 			</style>
 			<style id="bm-dyn-style"></style>
-			<div class="rail" id="bm-rail" title="右键点击可打开右侧【书签管理】"></div>
+			<div class="rail" id="bm-rail" title="右键点击可打开右侧【书签管理】">
+				<div class="sub-tip" id="bm-sub-tip">↗ 副界面</div>
+			</div>
 		` + "`" + `;
 
 		const rail = shadow.getElementById('bm-rail');

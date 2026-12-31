@@ -11,8 +11,10 @@ const gbfInitJS = `(() => {
 	const DRAWER_HOST_ID = '__gbf-auto-drawer-host';
 	const TOOL_BTN_ID = '__gbf-tool-entry-btn';
 	const TAROU_BTN_ID = '__gbf-tarou-entry-btn';
+	const SUB_BTN_ID = '__gbf-sub-entry-btn';
 	const FALLBACK_BTN_ID = '__gbf-tool-fallback-btn';
 	const TAROU_FALLBACK_BTN_ID = '__gbf-tarou-fallback-btn';
+	const SUB_FALLBACK_BTN_ID = '__gbf-sub-fallback-btn';
 	const TAROU_BG_FRAME_ID = '__gbf-tarou-bg-frame';
 	const TAROU_MODAL_ID = '__gbf-tarou-modal-host';
 	const DRAWER_MODE_KEY = '__gbf_drawer_mode';
@@ -21,13 +23,14 @@ const gbfInitJS = `(() => {
 	const BRIGHT_OVERLAY_ID = '__gbf-auto-bright-overlay';
 	const LAST_QUEST_KEY = '__gbf_auto_last_quest_url';
 	const PANEL_WIDTH = 360;
+	const SUB_PANEL_WIDTH = 480;
 
 	let debugActive = false;
 	let drawerOpen = false;
-	let drawerMode = 'tool'; // 'tool' | 'tarou'
+	let drawerMode = 'tool'; // 'tool' | 'tarou' | 'sub'
 	try {
 		const savedMode = sessionStorage.getItem(DRAWER_MODE_KEY);
-		if (savedMode === 'tarou' || savedMode === 'tool') drawerMode = savedMode;
+		if (savedMode === 'tarou' || savedMode === 'tool' || savedMode === 'sub') drawerMode = savedMode;
 	} catch (_) {}
 	let tarouEndpoints = null;
 	let pageCaptureTimer = null;
@@ -151,8 +154,47 @@ const gbfInitJS = `(() => {
 				line-height: 1;
 			}
 
+			/* 位于【太郎】按钮正上方的【副界面】双开入口按钮 */
+			#${SUB_BTN_ID} {
+				position: fixed;
+				bottom: 112px;
+				z-index: 2147483645;
+				width: 48px;
+				height: 44px;
+				border-radius: 6px;
+				border: 1px solid #2ea0a8;
+				background: linear-gradient(180deg, #133442 0%, #0c202a 100%);
+				color: #8ef0f5;
+				font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+				font-size: 11px;
+				font-weight: 700;
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				justify-content: center;
+				gap: 2px;
+				cursor: pointer;
+				box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+				user-select: none;
+				box-sizing: border-box;
+			}
+			#${SUB_BTN_ID}:hover {
+				filter: brightness(1.18);
+			}
+			#${SUB_BTN_ID}.open {
+				border-color: #56d4dd;
+				background: linear-gradient(180deg, #1b7f8c 0%, #0f4e59 100%);
+				color: #ffffff;
+			}
+			#${SUB_BTN_ID} .sub {
+				font-size: 9px;
+				font-weight: 600;
+				opacity: 0.85;
+				line-height: 1;
+			}
+
 			/* 非游戏页（如登录页）没有 cnt-submenu-navi-vertical 时的右下角兜底入口 */
-			#${FALLBACK_BTN_ID}, #${TAROU_FALLBACK_BTN_ID} {
+			#${FALLBACK_BTN_ID}, #${TAROU_FALLBACK_BTN_ID}, #${SUB_FALLBACK_BTN_ID} {
 				position: fixed;
 				bottom: 12px;
 				right: 8px;
@@ -175,6 +217,12 @@ const gbfInitJS = `(() => {
 				background: rgba(45, 29, 16, 0.94);
 				color: #ffd88a;
 			}
+			#${SUB_FALLBACK_BTN_ID} {
+				bottom: 76px;
+				border-color: #2ea0a8;
+				background: rgba(14, 44, 56, 0.94);
+				color: #8ef0f5;
+			}
 		` + "`" + `;
 		document.head.appendChild(style);
 	}
@@ -196,8 +244,12 @@ const gbfInitJS = `(() => {
 		return b;
 	}
 
-	function getScaledPanelWidth() {
-		return Math.round(PANEL_WIDTH * currentZoom);
+	function getPanelCSSWidth(mode) {
+		return (mode || drawerMode) === 'sub' ? SUB_PANEL_WIDTH : PANEL_WIDTH;
+	}
+
+	function getScaledPanelWidth(mode) {
+		return Math.round(getPanelCSSWidth(mode) * currentZoom);
 	}
 
 	function applyVisualCSS() {
@@ -215,8 +267,10 @@ const gbfInitJS = `(() => {
 			#${DRAWER_HOST_ID},
 			#${TOOL_BTN_ID},
 			#${TAROU_BTN_ID},
+			#${SUB_BTN_ID},
 			#${FALLBACK_BTN_ID},
-			#${TAROU_FALLBACK_BTN_ID} {
+			#${TAROU_FALLBACK_BTN_ID},
+			#${SUB_FALLBACK_BTN_ID} {
 				zoom: ${currentZoom} !important;
 			}
 		` + "`" + `;
@@ -264,6 +318,7 @@ const gbfInitJS = `(() => {
 		if (typeof window.__gbfBookmarkLayout === 'function') {
 			window.__gbfBookmarkLayout({
 				drawerOpen: drawerOpen,
+				drawerMode: drawerMode,
 				scaledPanelWidth: getScaledPanelWidth(),
 				zoom: currentZoom
 			});
@@ -272,6 +327,7 @@ const gbfInitJS = `(() => {
 
 	window.__gbfGetLayoutState = () => ({
 		drawerOpen: drawerOpen,
+		drawerMode: drawerMode,
 		scaledPanelWidth: getScaledPanelWidth(),
 		zoom: currentZoom
 	});
@@ -285,6 +341,9 @@ const gbfInitJS = `(() => {
 				window.__gbfDrawerResize(sw, window.devicePixelRatio || 1).catch(() => {});
 			}
 		}
+		if (typeof window.__gbfSubViewVisuals === 'function') {
+			window.__gbfSubViewVisuals(currentZoom, currentBrightness).catch(() => {});
+		}
 		syncBookmarkLayout();
 		syncToolEntryButton();
 		if (typeof zoomUISync === 'function') zoomUISync(currentZoom);
@@ -294,6 +353,9 @@ const gbfInitJS = `(() => {
 	function setBrightness(b, persist) {
 		currentBrightness = clampBrightness(b);
 		applyVisualCSS();
+		if (typeof window.__gbfSubViewVisuals === 'function') {
+			window.__gbfSubViewVisuals(currentZoom, currentBrightness).catch(() => {});
+		}
 		if (typeof brightnessUISync === 'function') brightnessUISync(currentBrightness);
 		if (persist) persistUISettings();
 	}
@@ -340,7 +402,7 @@ const gbfInitJS = `(() => {
 	// 4. Debug 模式采集工具（页面快照 + 点击路径）
 	function isOurOverlay(el) {
 		if (!el || !el.closest) return false;
-		return !!el.closest('#' + DRAWER_HOST_ID + ', #' + TOOL_BTN_ID + ', #' + TAROU_BTN_ID + ', #' + FALLBACK_BTN_ID + ', #' + TAROU_FALLBACK_BTN_ID + ', #' + TAROU_MODAL_ID + ', #__gbf-bm-dock-host');
+		return !!el.closest('#' + DRAWER_HOST_ID + ', #' + TOOL_BTN_ID + ', #' + TAROU_BTN_ID + ', #' + SUB_BTN_ID + ', #' + FALLBACK_BTN_ID + ', #' + TAROU_FALLBACK_BTN_ID + ', #' + SUB_FALLBACK_BTN_ID + ', #' + TAROU_MODAL_ID + ', #__gbf-bm-dock-host');
 	}
 
 	function buildSelectorPath(el) {
@@ -580,20 +642,22 @@ const gbfInitJS = `(() => {
 		}
 	});
 
-	// 6. 侧边栏开关（自动向右扩展/收起 WebView2 窗口，支持【工具】与【太郎】双面板无缝切换）
+	// 6. 侧边栏开关（自动向右扩展/收起 WebView2 窗口，支持【工具】【太郎】【副界面】三模式无缝切换）
 	let drawerModeSync = null;
 	function setDrawerMode(mode) {
-		drawerMode = mode === 'tarou' ? 'tarou' : 'tool';
+		drawerMode = (mode === 'tarou' || mode === 'sub') ? mode : 'tool';
 		try { sessionStorage.setItem(DRAWER_MODE_KEY, drawerMode); } catch (_) {}
 		if (typeof drawerModeSync === 'function') drawerModeSync(drawerMode);
+		syncBookmarkLayout();
 		syncToolEntryButton();
 	}
 
 	async function toggleDrawer(forceState) {
 		const target = typeof forceState === 'boolean' ? forceState : !drawerOpen;
+		const isSub = target && drawerMode === 'sub';
 		if (typeof window.__gbfDrawerSet === 'function') {
 			try {
-				const res = await window.__gbfDrawerSet(target, getScaledPanelWidth(), window.devicePixelRatio || 1);
+				const res = await window.__gbfDrawerSet(target, getScaledPanelWidth(), window.devicePixelRatio || 1, isSub);
 				drawerOpen = !!res;
 			} catch (_) {
 				drawerOpen = target;
@@ -611,6 +675,8 @@ const gbfInitJS = `(() => {
 				await toggleDrawer(false);
 			} else {
 				setDrawerMode(mode);
+				// Sync Go window width and native sub-view visibility seamlessly (keeps sub-view alive when switching to tool/tarou).
+				await toggleDrawer(true);
 			}
 		} else {
 			setDrawerMode(mode);
@@ -618,18 +684,47 @@ const gbfInitJS = `(() => {
 		}
 	}
 
+	window.__gbfCloseSubView = () => {
+		if (drawerOpen && drawerMode === 'sub') {
+			toggleDrawer(false);
+		}
+	};
+
+	window.__gbfStepZoom = (delta) => {
+		if (typeof delta === 'number' && isFinite(delta)) {
+			setZoom(currentZoom + delta, true);
+		}
+	};
+
 	function syncToolEntryButton(isRunning) {
 		if (!document.body) return;
 		const nav = document.getElementById('cnt-submenu-navi-vertical');
 		const fallback = document.getElementById(FALLBACK_BTN_ID);
 		const tarouFb = document.getElementById(TAROU_FALLBACK_BTN_ID);
+		const subFb = document.getElementById(SUB_FALLBACK_BTN_ID);
 		const navRect = nav ? nav.getBoundingClientRect() : null;
 		const hasVisibleNav = !!(navRect && navRect.width > 4 && navRect.height > 4);
 		const scaledPanelW = getScaledPanelWidth();
+		const overlayPanelW = (drawerOpen && drawerMode !== 'sub') ? scaledPanelW : 0;
 
 		if (hasVisibleNav) {
 			if (fallback) fallback.remove();
 			if (tarouFb) tarouFb.remove();
+			if (subFb) subFb.remove();
+
+			let subBtn = document.getElementById(SUB_BTN_ID);
+			if (!subBtn) {
+				subBtn = document.createElement('div');
+				subBtn.id = SUB_BTN_ID;
+				subBtn.title = '展开 / 收起右侧 GBF 副界面（展开时点击书签将跳转副界面）';
+				subBtn.innerHTML = '<span>副界面</span><span class="sub">双开</span>';
+				subBtn.addEventListener('click', (e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					toggleDrawerByMode('sub');
+				});
+				document.body.appendChild(subBtn);
+			}
 
 			let tarouBtn = document.getElementById(TAROU_BTN_ID);
 			if (!tarouBtn) {
@@ -660,11 +755,14 @@ const gbfInitJS = `(() => {
 			}
 			// 水平居中对齐到 cnt-submenu-navi-vertical 所在列（考虑按钮自身 zoom 缩放），垂直贴合窗口最底部
 			const visualBtnW = 48 * currentZoom;
-			const maxVisualLeft = (drawerOpen ? (window.innerWidth - scaledPanelW) : window.innerWidth) - visualBtnW - 4;
+			const maxVisualLeft = (window.innerWidth - overlayPanelW) - visualBtnW - 4;
 			let visualLeft = navRect.left + (navRect.width - visualBtnW) / 2;
 			if (visualLeft > maxVisualLeft) visualLeft = Math.max(4, maxVisualLeft);
 			if (visualLeft < 4) visualLeft = 4;
 			const leftPx = Math.round(visualLeft / currentZoom) + 'px';
+
+			subBtn.style.left = leftPx;
+			subBtn.classList.toggle('open', drawerOpen && drawerMode === 'sub');
 
 			tarouBtn.style.left = leftPx;
 			tarouBtn.classList.toggle('open', drawerOpen && drawerMode === 'tarou');
@@ -680,7 +778,20 @@ const gbfInitJS = `(() => {
 			if (oldBtn) oldBtn.remove();
 			const oldTarou = document.getElementById(TAROU_BTN_ID);
 			if (oldTarou) oldTarou.remove();
+			const oldSub = document.getElementById(SUB_BTN_ID);
+			if (oldSub) oldSub.remove();
 
+			if (!subFb) {
+				const sfb = document.createElement('div');
+				sfb.id = SUB_FALLBACK_BTN_ID;
+				sfb.textContent = '【副界面】';
+				sfb.addEventListener('click', (e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					toggleDrawerByMode('sub');
+				});
+				document.body.appendChild(sfb);
+			}
 			if (!tarouFb) {
 				const tfb = document.createElement('div');
 				tfb.id = TAROU_FALLBACK_BTN_ID;
@@ -703,11 +814,13 @@ const gbfInitJS = `(() => {
 				});
 				document.body.appendChild(fb);
 			}
-			const rightPx = Math.round((drawerOpen ? (scaledPanelW + 8) : 8) / currentZoom) + 'px';
+			const rightPx = Math.round((overlayPanelW + 8) / currentZoom) + 'px';
 			const fbNow = document.getElementById(FALLBACK_BTN_ID);
 			if (fbNow) fbNow.style.right = rightPx;
 			const tfbNow = document.getElementById(TAROU_FALLBACK_BTN_ID);
 			if (tfbNow) tfbNow.style.right = rightPx;
+			const sfbNow = document.getElementById(SUB_FALLBACK_BTN_ID);
+			if (sfbNow) sfbNow.style.right = rightPx;
 		}
 	}
 
@@ -1705,7 +1818,9 @@ const gbfInitJS = `(() => {
 
 		drawerModeSync = (m) => {
 			const isTarou = m === 'tarou';
-			panelTool.style.display = isTarou ? 'none' : 'flex';
+			const isSub = m === 'sub';
+			host.style.display = (drawerOpen && !isSub) ? 'block' : 'none';
+			panelTool.style.display = (!isTarou && !isSub) ? 'flex' : 'none';
 			panelTarou.style.display = isTarou ? 'flex' : 'none';
 			if (isTarou) {
 				ensureTarouFramesLoaded();
@@ -1732,7 +1847,7 @@ const gbfInitJS = `(() => {
 
 		drawerUISync = (open) => {
 			drawerOpen = !!open;
-			host.style.display = drawerOpen ? 'block' : 'none';
+			host.style.display = (drawerOpen && drawerMode !== 'sub') ? 'block' : 'none';
 			drawerModeSync(drawerMode);
 			syncBookmarkLayout();
 			applyVisualCSS();
@@ -1842,10 +1957,17 @@ const gbfInitJS = `(() => {
 		btnBmBack.addEventListener('click', () => showSidebarView('home'));
 
 		window.__gbfOpenBookmarkManager = () => {
-			setDrawerMode('tool');
 			loadBookmarks();
 			showSidebarView('bm');
-			if (!drawerOpen) toggleDrawer(true);
+			if (drawerOpen) {
+				if (drawerMode !== 'tool') {
+					setDrawerMode('tool');
+					toggleDrawer(true);
+				}
+			} else {
+				setDrawerMode('tool');
+				toggleDrawer(true);
+			}
 		};
 
 		let planDoc = { folders: [], tasks: [] };
@@ -2767,7 +2889,19 @@ const gbfInitJS = `(() => {
 		setInterval(pollPlanStatus, 1000);
 
 		if (typeof window.__gbfDrawerState === 'function') {
-			window.__gbfDrawerState().then((open) => drawerUISync(!!open)).catch(() => {});
+			Promise.all([
+				window.__gbfDrawerState().catch(() => false),
+				typeof window.__gbfSubViewState === 'function' ? window.__gbfSubViewState().catch(() => false) : Promise.resolve(false)
+			]).then(([open, subActive]) => {
+				if (open && subActive) {
+					drawerMode = 'sub';
+					try { sessionStorage.setItem(DRAWER_MODE_KEY, 'sub'); } catch (_) {}
+				} else if (open && !subActive && drawerMode === 'sub') {
+					drawerMode = 'tool';
+					try { sessionStorage.setItem(DRAWER_MODE_KEY, 'tool'); } catch (_) {}
+				}
+				drawerUISync(!!open);
+			}).catch(() => {});
 		}
 		if (typeof window.__gbfDebugStatus === 'function') {
 			window.__gbfDebugStatus().then((raw) => {
@@ -2800,8 +2934,14 @@ func (h *Host) installDebugToolbar() error {
 		return fmt.Errorf("bind __gbfDrawerState: %w", err)
 	}
 
-	if err := h.wv.Bind("__gbfDrawerSet", func(open bool, panelCSSWidth float64, dpr float64) (bool, error) {
-		return h.SetDrawerOpen(open, panelCSSWidth, dpr), nil
+	if err := h.wv.Bind("__gbfSubViewState", func() (bool, error) {
+		return h.IsSubViewActive(), nil
+	}); err != nil {
+		return fmt.Errorf("bind __gbfSubViewState: %w", err)
+	}
+
+	if err := h.wv.Bind("__gbfDrawerSet", func(open bool, panelCSSWidth float64, dpr float64, isSubView bool) (bool, error) {
+		return h.SetDrawerOpen(open, panelCSSWidth, dpr, isSubView), nil
 	}); err != nil {
 		return fmt.Errorf("bind __gbfDrawerSet: %w", err)
 	}
@@ -2811,6 +2951,20 @@ func (h *Host) installDebugToolbar() error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("bind __gbfDrawerResize: %w", err)
+	}
+
+	if err := h.wv.Bind("__gbfSubViewAction", func(action string, targetURL string) error {
+		h.SubViewAction(action, targetURL)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("bind __gbfSubViewAction: %w", err)
+	}
+
+	if err := h.wv.Bind("__gbfSubViewVisuals", func(zoom float64, brightness float64) error {
+		h.SyncSubViewVisuals(zoom, brightness)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("bind __gbfSubViewVisuals: %w", err)
 	}
 
 	if err := h.wv.Bind("__gbfUISettingsLoad", func() (string, error) {
@@ -2832,6 +2986,7 @@ func (h *Host) installDebugToolbar() error {
 		if err != nil {
 			return "", err
 		}
+		h.SyncSubViewVisuals(saved.Zoom, saved.Brightness)
 		raw, err := json.Marshal(saved)
 		return string(raw), err
 	}); err != nil {

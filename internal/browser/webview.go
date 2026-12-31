@@ -93,6 +93,7 @@ type Host struct {
 	drawerMu      sync.Mutex
 	drawerOpen    bool
 	drawerDeltaPx int32
+	subViewActive bool
 }
 
 // NewHost creates a WebView2 window with persistent UserDataFolder and remote debugging enabled.
@@ -139,6 +140,19 @@ func NewHost(cfg Config) (*Host, error) {
 		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", joinedArgs)
 	}
 
+	var uiStore *UISettingsStore
+	if cfg.UISettingsFile != "" {
+		uiStore, err = NewUISettingsStore(cfg.UISettingsFile)
+		if err != nil {
+			return nil, fmt.Errorf("init ui settings store: %w", err)
+		}
+	}
+
+	initW, initH := cfg.Width, cfg.Height
+	if uiStore != nil {
+		initW, initH = calcScaledWindowSize(cfg.Width, cfg.Height, uiStore.Get().Zoom)
+	}
+
 	wv := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:                      cfg.Debug,
 		AutoFocus:                  true,
@@ -146,8 +160,8 @@ func NewHost(cfg Config) (*Host, error) {
 		AdditionalBrowserArguments: joinedArgs,
 		WindowOptions: webview2.WindowOptions{
 			Title:  cfg.Title,
-			Width:  cfg.Width,
-			Height: cfg.Height,
+			Width:  initW,
+			Height: initH,
 			Center: true,
 		},
 	})
@@ -161,15 +175,6 @@ func NewHost(cfg Config) (*Host, error) {
 		if err != nil {
 			wv.Destroy()
 			return nil, fmt.Errorf("init bookmark store: %w", err)
-		}
-	}
-
-	var uiStore *UISettingsStore
-	if cfg.UISettingsFile != "" {
-		uiStore, err = NewUISettingsStore(cfg.UISettingsFile)
-		if err != nil {
-			wv.Destroy()
-			return nil, fmt.Errorf("init ui settings store: %w", err)
 		}
 	}
 
@@ -192,6 +197,7 @@ func NewHost(cfg Config) (*Host, error) {
 		recorder:   NewDebugRecorder(cfg.LogDir),
 	}
 	h.applyWindowIcon()
+	h.installSubView()
 	if err := h.installDebugToolbar(); err != nil {
 		_ = tarouSrv.Close()
 		wv.Destroy()

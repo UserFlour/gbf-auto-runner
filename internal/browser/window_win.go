@@ -3,6 +3,7 @@
 package browser
 
 import (
+	"fmt"
 	"math"
 	"unsafe"
 
@@ -12,22 +13,28 @@ import (
 var (
 	kernel32DLL       = windows.NewLazySystemDLL("kernel32.dll")
 	procGetModuleH    = kernel32DLL.NewProc("GetModuleHandleW")
-	user32DLL         = windows.NewLazySystemDLL("user32.dll")
-	procGetWindowRect = user32DLL.NewProc("GetWindowRect")
-	procSetWindowPos  = user32DLL.NewProc("SetWindowPos")
-	procLoadImageW    = user32DLL.NewProc("LoadImageW")
-	procSendMessageW  = user32DLL.NewProc("SendMessageW")
+	user32DLL              = windows.NewLazySystemDLL("user32.dll")
+	procGetWindowRect      = user32DLL.NewProc("GetWindowRect")
+	procSetWindowPos       = user32DLL.NewProc("SetWindowPos")
+	procLoadImageW         = user32DLL.NewProc("LoadImageW")
+	procSendMessageW       = user32DLL.NewProc("SendMessageW")
+	procAdjustWindowRect   = user32DLL.NewProc("AdjustWindowRect")
+	procSystemParametersInfo = user32DLL.NewProc("SystemParametersInfoW")
 )
 
 const (
-	swpNoMove   = 0x0002
-	swpNoZOrder = 0x0004
-	wmSetIcon   = 0x0080
-	iconSmall   = 0
-	iconBig     = 1
-	imageIcon   = 1
-	lrDefaultSz = 0x00000040
-	lrShared    = 0x00008000
+	swpNoMove           = 0x0002
+	swpNoZOrder         = 0x0004
+	wmSetIcon           = 0x0080
+	iconSmall           = 0
+	iconBig             = 1
+	imageIcon           = 1
+	lrDefaultSz         = 0x00000040
+	lrShared            = 0x00008000
+	wsOverlappedWindow  = 0x00CF0000
+	spiGetWorkArea      = 0x0030
+	minWindowWidthPx    = 240
+	minWindowHeightPx   = 360
 )
 
 // applyWindowIcon loads embedded Win32 icon resource #1 (from the .syso file)
@@ -66,63 +73,142 @@ type winRect struct {
 	Bottom int32
 }
 
-// SetDrawerOpen expands or collapses the WebView2 window width to the right
-// so the tool sidebar sits beside the game without covering it.
-func (h *Host) SetDrawerOpen(open bool, panelCSSWidth float64, dpr float64) bool {
-	h.drawerMu.Lock()
-	if h.drawerOpen == open {
-		cur := h.drawerOpen
-		h.drawerMu.Unlock()
-		return cur
+// calcScaledWindowSize scales the base (100% zoom) outer window dimensions proportionally
+// to the saved zoom ratio while preserving Win32 non-client border/titlebar overhead
+// and clamping cleanly within the primary monitor's usable work area.
+func calcScaledWindowSize(baseW, baseH uint, zoom float64) (uint, uint) {
+	if baseW == 0 {
+		baseW = 496
 	}
+	if baseH == 0 {
+		baseH = 960
+	}
+	if zoom <= 0 || math.IsNaN(zoom) || math.IsInf(zoom, 0) {
+		zoom = 1.0
+	}
+
+	frameW, frameH := 16, 39
+	probe := winRect{Left: 0, Top: 0, Right: 100, Bottom: 100}
+	if ret, _, _ := procAdjustWindowRect.Call(uintptr(unsafe.Pointer(&probe)), wsOverlappedWindow, 0); ret != 0 {
+		fw := int(probe.Right-probe.Left) - 100
+		fh := int(probe.Bottom-probe.Top) - 100
+		if fw >= 0 && fw <= 64 {
+			frameW = fw
+		}
+		if fh >= 0 && fh <= 120 {
+			frameH = fh
+		}
+	}
+
+	baseClientW := int(baseW) - frameW
+	if baseClientW < 200 {
+		baseClientW = 200
+	}
+	baseClientH := int(baseH) - frameH
+	if baseClientH < 300 {
+		baseClientH = 300
+	}
+
+	targetW := int(math.Round(float64(baseClientW)*zoom)) + frameW
+	targetH := int(math.Round(float64(baseClientH)*zoom)) + frameH
+
+	var work winRect
+	if ret, _, _ := procSystemParametersInfo.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0); ret != 0 {
+		maxW := int(work.Right - work.Left)
+		maxH := int(work.Bottom - work.Top)
+		if maxW >= minWindowWidthPx && targetW > maxW {
+			targetW = maxW
+		}
+		if maxH >= minWindowHeightPx && targetH > maxH {
+			targetH = maxH
+		}
+	}
+
+	if targetW < minWindowWidthPx {
+		targetW = minWindowWidthPx
+	}
+	if targetH < minWindowHeightPx {
+		targetH = minWindowHeightPx
+	}
+	return uint(targetW), uint(targetH)
+}
+
+// SetDrawerOpen expands, collapses, or switches the right-side panel (tool, Tarou, or native GBF sub-view)
+// while smoothly resizing the Win32 window to keep the left main GBF game area stationary.
+func (h *Host) SetDrawerOpen(open bool, panelCSSWidth float64, dpr float64, isSubView bool) bool {
+	h.drawerMu.Lock()
 	if dpr <= 0 {
 		dpr = 1.0
 	}
 	if panelCSSWidth <= 0 {
-		panelCSSWidth = 340
+		if isSubView {
+			panelCSSWidth = 480
+		} else {
+			panelCSSWidth = 360
+		}
 	}
 
-	var delta int32
+	var newDelta int32
 	if open {
-		delta = int32(math.Round(panelCSSWidth * dpr))
-		h.drawerDeltaPx = delta
-		h.drawerOpen = true
+		newDelta = int32(math.Round(panelCSSWidth * dpr))
 	} else {
-		delta = -h.drawerDeltaPx
-		h.drawerDeltaPx = 0
-		h.drawerOpen = false
+		newDelta = 0
+		isSubView = false
 	}
+
+	diff := newDelta - h.drawerDeltaPx
+	prevSub := h.subViewActive
+	h.drawerOpen = open
+	h.drawerDeltaPx = newDelta
+	h.subViewActive = open && isSubView
+	subActive := h.subViewActive
 	h.drawerMu.Unlock()
 
-	if delta != 0 && h.wv != nil {
+	if (diff != 0 || prevSub != subActive) && h.wv != nil {
+		subW := 0
+		if subActive {
+			subW = int(newDelta)
+		}
+		zoom, brightness := 1.0, 1.0
+		if h.uiSettings != nil {
+			s := h.uiSettings.Get()
+			zoom, brightness = s.Zoom, s.Brightness
+		}
 		h.wv.Dispatch(func() {
-			hwnd := uintptr(h.wv.Window())
-			if hwnd == 0 {
-				return
+			// Hide native sub-view before shrinking window; widen window before showing native sub-view.
+			if !subActive {
+				h.wv.SubSetLayout(false, 0, "")
 			}
-			var r winRect
-			ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
-			if ret == 0 {
-				return
+			if diff != 0 {
+				hwnd := uintptr(h.wv.Window())
+				if hwnd != 0 {
+					var r winRect
+					if ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ret != 0 {
+						newW := (r.Right - r.Left) + diff
+						curH := r.Bottom - r.Top
+						if newW < minWindowWidthPx {
+							newW = minWindowWidthPx
+						}
+						_, _, _ = procSetWindowPos.Call(
+							hwnd,
+							0,
+							0, 0,
+							uintptr(newW), uintptr(curH),
+							swpNoMove|swpNoZOrder,
+						)
+					}
+				}
 			}
-			newW := (r.Right - r.Left) + delta
-			curH := r.Bottom - r.Top
-			if newW < 360 {
-				newW = 360
+			if subActive {
+				h.wv.SubSetLayout(true, subW, subViewDefaultURL)
+				h.wv.SubEval(fmt.Sprintf("if (typeof window.__gbfSubApplyVisuals === 'function') window.__gbfSubApplyVisuals(%.4f, %.4f);", zoom, brightness))
 			}
-			_, _, _ = procSetWindowPos.Call(
-				hwnd,
-				0,
-				0, 0,
-				uintptr(newW), uintptr(curH),
-				swpNoMove|swpNoZOrder,
-			)
 		})
 	}
 	return open
 }
 
-// UpdateDrawerWidth adjusts the expanded window width smoothly when zoom changes while the sidebar is open.
+// UpdateDrawerWidth adjusts the expanded window width smoothly when zoom changes while a right panel is open.
 func (h *Host) UpdateDrawerWidth(panelCSSWidth float64, dpr float64) {
 	h.drawerMu.Lock()
 	if !h.drawerOpen {
@@ -133,43 +219,56 @@ func (h *Host) UpdateDrawerWidth(panelCSSWidth float64, dpr float64) {
 		dpr = 1.0
 	}
 	if panelCSSWidth <= 0 {
-		panelCSSWidth = 340
+		if h.subViewActive {
+			panelCSSWidth = 480
+		} else {
+			panelCSSWidth = 360
+		}
 	}
 	newDelta := int32(math.Round(panelCSSWidth * dpr))
 	diff := newDelta - h.drawerDeltaPx
 	h.drawerDeltaPx = newDelta
+	subActive := h.subViewActive
 	h.drawerMu.Unlock()
 
 	if diff != 0 && h.wv != nil {
+		subW := int(newDelta)
 		h.wv.Dispatch(func() {
 			hwnd := uintptr(h.wv.Window())
-			if hwnd == 0 {
-				return
+			if hwnd != 0 {
+				var r winRect
+				if ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ret != 0 {
+					newW := (r.Right - r.Left) + diff
+					curH := r.Bottom - r.Top
+					if newW < minWindowWidthPx {
+						newW = minWindowWidthPx
+					}
+					_, _, _ = procSetWindowPos.Call(
+						hwnd,
+						0,
+						0, 0,
+						uintptr(newW), uintptr(curH),
+						swpNoMove|swpNoZOrder,
+					)
+				}
 			}
-			var r winRect
-			ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
-			if ret == 0 {
-				return
+			if subActive {
+				h.wv.SubSetLayout(true, subW, subViewDefaultURL)
 			}
-			newW := (r.Right - r.Left) + diff
-			curH := r.Bottom - r.Top
-			if newW < 360 {
-				newW = 360
-			}
-			_, _, _ = procSetWindowPos.Call(
-				hwnd,
-				0,
-				0, 0,
-				uintptr(newW), uintptr(curH),
-				swpNoMove|swpNoZOrder,
-			)
 		})
 	}
 }
 
-// IsDrawerOpen returns whether the right tool sidebar is currently expanded.
+// IsDrawerOpen returns whether any right sidebar/sub-view is currently expanded.
 func (h *Host) IsDrawerOpen() bool {
 	h.drawerMu.Lock()
 	defer h.drawerMu.Unlock()
 	return h.drawerOpen
+}
+
+// IsSubViewActive returns whether the right-side secondary GBF view is currently visible.
+func (h *Host) IsSubViewActive() bool {
+	h.drawerMu.Lock()
+	defer h.drawerMu.Unlock()
+	return h.drawerOpen && h.subViewActive
 }

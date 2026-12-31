@@ -44,6 +44,11 @@ type browser interface {
 	Eval(script string)
 	NotifyParentWindowPositionChanged() error
 	Focus()
+	SubInit(script string)
+	SubSetLayout(visible bool, rightPaneWidthPx int, initialURL string, debug bool)
+	SubNavigate(url string)
+	SubEval(script string)
+	SubSetMessageCallback(cb func(string))
 }
 
 type webview struct {
@@ -51,6 +56,7 @@ type webview struct {
 	mainthread uintptr
 	browser    browser
 	autofocus  bool
+	debug      bool
 	maxsz      w32.Point
 	minsz      w32.Point
 	m          sync.Mutex
@@ -102,6 +108,7 @@ func NewWithOptions(options WebViewOptions) WebView {
 	w := &webview{}
 	w.bindings = map[string]interface{}{}
 	w.autofocus = options.AutoFocus
+	w.debug = options.Debug
 
 	chromium := edge.NewChromium()
 	chromium.MessageCallback = w.msgcb
@@ -484,4 +491,24 @@ func (w *webview) Bind(name string, f interface{}) error {
 	})()`)
 
 	return nil
+}
+
+func (w *webview) SubInit(js string) {
+	w.browser.SubInit(js)
+}
+
+func (w *webview) SubSetLayout(visible bool, rightPaneWidthPx int, initialURL string) {
+	w.browser.SubSetLayout(visible, rightPaneWidthPx, initialURL, w.debug)
+}
+
+func (w *webview) SubNavigate(url string) {
+	w.browser.SubNavigate(url)
+}
+
+func (w *webview) SubEval(js string) {
+	w.browser.SubEval(js)
+}
+
+func (w *webview) SubSetMessageCallback(cb func(string)) {
+	w.browser.SubSetMessageCallback(cb)
 }

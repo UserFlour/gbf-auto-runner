@@ -81,4 +81,19 @@ type WebView interface {
 	// f must be a function
 	// f must return either value and error or just error
 	Bind(name string, f interface{}) error
+
+	// SubInit registers an initialization script for the secondary side-by-side WebView2 pane.
+	SubInit(js string)
+
+	// SubSetLayout shows/hides the secondary side-by-side WebView2 pane with the given pixel width.
+	SubSetLayout(visible bool, rightPaneWidthPx int, initialURL string)
+
+	// SubNavigate navigates the secondary WebView2 pane to url.
+	SubNavigate(url string)
+
+	// SubEval executes JavaScript in the secondary WebView2 pane.
+	SubEval(js string)
+
+	// SubSetMessageCallback registers a callback for postMessage events from the secondary pane.
+	SubSetMessageCallback(cb func(string))
 }

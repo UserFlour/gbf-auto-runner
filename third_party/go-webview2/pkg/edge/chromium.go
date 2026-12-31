@@ -30,6 +30,20 @@ type Chromium struct {
 
 	environment *ICoreWebView2Environment
 
+	// Secondary native WebView2 pane (lazy-created on demand, sharing environment/cookies)
+	subController      *ICoreWebView2Controller
+	subWebview         *ICoreWebView2
+	subCtrlHandler     *iCoreWebView2CreateCoreWebView2ControllerCompletedHandler
+	subMsgHandler      *iCoreWebView2WebMessageReceivedEventHandler
+	subCreating        bool
+	subVisible         bool
+	subDebug           bool
+	subWidthPx         int
+	subPendingURL      string
+	subInitScripts     []string
+	subPendingEvals    []string
+	SubMessageCallback func(string)
+
 	// Settings
 	DataPath                   string
 	AdditionalBrowserArguments string
@@ -354,6 +368,9 @@ func (e *Chromium) NavigationCompleted(sender *ICoreWebView2, args *ICoreWebView
 func (e *Chromium) NotifyParentWindowPositionChanged() error {
 	//It looks like the wndproc function is called before the controller initialization is complete.
 	//Because of this the controller is nil
+	if e.subController != nil {
+		_ = e.subController.NotifyParentWindowPositionChanged()
+	}
 	if e.controller == nil {
 		return nil
 	}

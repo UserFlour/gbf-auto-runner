@@ -33,17 +33,18 @@ type eventSub struct {
 type CDPClient struct {
 	port int
 
-	mu          sync.Mutex
-	conn        *websocket.Conn
-	pending     map[int64]chan cdpMessage
-	nextID      atomic.Int64
-	closed      chan struct{}
-	eventCh     chan CDPEvent
-	evMu        sync.RWMutex
-	nextSubID   atomic.Int64
-	handlers    []eventSub
-	netMu       sync.Mutex
-	netRefCount int
+	mu           sync.Mutex
+	mainTargetID string
+	conn         *websocket.Conn
+	pending      map[int64]chan cdpMessage
+	nextID       atomic.Int64
+	closed       chan struct{}
+	eventCh      chan CDPEvent
+	evMu         sync.RWMutex
+	nextSubID    atomic.Int64
+	handlers     []eventSub
+	netMu        sync.Mutex
+	netRefCount  int
 }
 
 type cdpTarget struct {
@@ -229,21 +230,45 @@ func (c *CDPClient) discoverTargetWS(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("decode CDP target list: %w", err)
 	}
 
-	// Prefer the GBF page target if multiple pages exist.
-	var fallback string
-	for _, t := range targets {
+	// Always prefer the pinned main WebView2 target ID so opening the secondary GBF sub-pane
+	// can never hijack CDP automation or network monitoring on reconnect.
+	c.mu.Lock()
+	pinnedID := c.mainTargetID
+	c.mu.Unlock()
+	if pinnedID != "" {
+		for _, t := range targets {
+			if t.Type == "page" && t.ID == pinnedID && t.WebSocketDebuggerURL != "" {
+				return t.WebSocketDebuggerURL, nil
+			}
+		}
+	}
+
+	// Initial discovery (before any sub-pane exists): prefer the GBF page target.
+	var fallback *cdpTarget
+	for i := range targets {
+		t := &targets[i]
 		if t.Type != "page" || t.WebSocketDebuggerURL == "" {
 			continue
 		}
 		if strings.Contains(t.URL, "granbluefantasy.jp") {
+			c.mu.Lock()
+			if c.mainTargetID == "" {
+				c.mainTargetID = t.ID
+			}
+			c.mu.Unlock()
 			return t.WebSocketDebuggerURL, nil
 		}
-		if fallback == "" {
-			fallback = t.WebSocketDebuggerURL
+		if fallback == nil {
+			fallback = t
 		}
 	}
-	if fallback != "" {
-		return fallback, nil
+	if fallback != nil {
+		c.mu.Lock()
+		if c.mainTargetID == "" {
+			c.mainTargetID = fallback.ID
+		}
+		c.mu.Unlock()
+		return fallback.WebSocketDebuggerURL, nil
 	}
 	return "", errors.New("no debuggable page target found yet")
 }
