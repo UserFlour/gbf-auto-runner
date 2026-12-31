@@ -107,8 +107,9 @@ const bookmarkDockInitJS = `(() => {
 		const isRight = cfg.position === 'right';
 		const isFull = (cfg.hideDelay | 0) === -2;
 		const isAutoHide = (cfg.hideDelay | 0) === 0;
-		const margin = Math.max(0, Math.min(m.w, cfg.margin | 0));
-		const peekOffset = isFull ? 0 : (m.w - margin);
+		const tabW = isFull ? Math.max(48, m.w - 10) : m.w;
+		const margin = Math.max(0, Math.min(tabW, cfg.margin | 0));
+		const peekOffset = isFull ? 0 : (tabW - margin);
 
 		// Reserve space below for the bottom-right【副界面】【太郎】【工具】buttons so bookmarks never cover them.
 		const bottomReserve = Math.round(164 / z);
@@ -147,7 +148,7 @@ const bookmarkDockInitJS = `(() => {
 
 		dyn.textContent = ` + "`" + `
 			.rail {
-				width: ${m.w}px;
+				width: ${tabW}px;
 				transform: ${hiddenTx};
 				${animCSS}
 				opacity: ${isAutoHide ? '0' : '1'};
@@ -164,7 +165,7 @@ const bookmarkDockInitJS = `(() => {
 				justify-content: ${isRight ? 'flex-end' : 'flex-start'};
 			}
 			.tab {
-				width: ${m.w}px;
+				width: ${tabW}px;
 				height: ${m.h}px;
 				line-height: ${m.h}px;
 				font-size: ${m.fs}px;
@@ -172,10 +173,10 @@ const bookmarkDockInitJS = `(() => {
 				${radiusCSS}
 			}
 			.tab.stagger {
-				width: ${Math.max(48, m.w - 6)}px;
+				width: ${Math.max(48, tabW - 6)}px;
 			}
 			.rail:hover .tab.stagger {
-				width: ${m.w}px;
+				width: ${tabW}px;
 			}
 			.sub-pop {
 				${subSideCSS}

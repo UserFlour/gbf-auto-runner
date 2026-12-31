@@ -78,7 +78,7 @@ type winRect struct {
 // and clamping cleanly within the primary monitor's usable work area.
 func calcScaledWindowSize(baseW, baseH uint, zoom float64) (uint, uint) {
 	if baseW == 0 {
-		baseW = 496
+		baseW = 402
 	}
 	if baseH == 0 {
 		baseH = 960
@@ -142,7 +142,7 @@ func (h *Host) SetDrawerOpen(open bool, panelCSSWidth float64, dpr float64, isSu
 	}
 	if panelCSSWidth <= 0 {
 		if isSubView {
-			panelCSSWidth = 480
+			panelCSSWidth = 386
 		} else {
 			panelCSSWidth = 360
 		}
@@ -220,7 +220,7 @@ func (h *Host) UpdateDrawerWidth(panelCSSWidth float64, dpr float64) {
 	}
 	if panelCSSWidth <= 0 {
 		if h.subViewActive {
-			panelCSSWidth = 480
+			panelCSSWidth = 386
 		} else {
 			panelCSSWidth = 360
 		}

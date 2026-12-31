@@ -56,7 +56,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		Title:          "GBF Auto Runner (WebView2)",
-		Width:          496,
+		Width:          402,
 		Height:         960,
 		InitialURL:     "https://game.granbluefantasy.jp/",
 		DataDir:        filepath.Join("data", "webview2"),

@@ -23,7 +23,7 @@ const gbfInitJS = `(() => {
 	const BRIGHT_OVERLAY_ID = '__gbf-auto-bright-overlay';
 	const LAST_QUEST_KEY = '__gbf_auto_last_quest_url';
 	const PANEL_WIDTH = 360;
-	const SUB_PANEL_WIDTH = 480;
+	const SUB_PANEL_WIDTH = 386;
 
 	let debugActive = false;
 	let drawerOpen = false;
