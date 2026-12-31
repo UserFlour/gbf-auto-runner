@@ -107,7 +107,7 @@ const bookmarkDockInitJS = `(() => {
 		const isRight = cfg.position === 'right';
 		const isFull = (cfg.hideDelay | 0) === -2;
 		const isAutoHide = (cfg.hideDelay | 0) === 0;
-		const tabW = isFull ? Math.max(48, m.w - 10) : m.w;
+		const tabW = isFull ? Math.max(44, m.w - 20) : m.w;
 		const margin = Math.max(0, Math.min(tabW, cfg.margin | 0));
 		const peekOffset = isFull ? 0 : (tabW - margin);
 
@@ -170,10 +170,11 @@ const bookmarkDockInitJS = `(() => {
 				line-height: ${m.h}px;
 				font-size: ${m.fs}px;
 				text-align: ${alignVal};
+				padding: ${isFull ? '0 5px' : '0 8px'};
 				${radiusCSS}
 			}
 			.tab.stagger {
-				width: ${Math.max(48, tabW - 6)}px;
+				width: ${Math.max(40, tabW - 6)}px;
 			}
 			.rail:hover .tab.stagger {
 				width: ${tabW}px;
