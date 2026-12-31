@@ -165,6 +165,16 @@ func (c *CDPClient) Connect(ctx context.Context) error {
 	c.mu.Unlock()
 
 	go c.readLoop(conn, closedCh)
+
+	// Re-enable CDP Network domain on the new WebSocket session if any consumer holds a reference.
+	c.netMu.Lock()
+	needNet := c.netRefCount > 0
+	c.netMu.Unlock()
+	if needNet {
+		enCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, _ = c.sendRaw(enCtx, "Network.enable", map[string]any{})
+		cancel()
+	}
 	return nil
 }
 
@@ -288,7 +298,10 @@ func (c *CDPClient) Call(ctx context.Context, method string, params map[string]a
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, err
 	}
+	return c.sendRaw(ctx, method, params)
+}
 
+func (c *CDPClient) sendRaw(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 	respCh := make(chan cdpMessage, 1)
 
@@ -486,13 +499,12 @@ func (c *CDPClient) Click(ctx context.Context, x, y float64) error {
 
 // AcquireNetwork enables CDP Network domain with reference counting so multiple
 // consumers (e.g. DebugRecorder and battle heartbeat) can share it safely.
+// Network.enable is idempotent in CDP, so we always ensure it is active on the current session.
 func (c *CDPClient) AcquireNetwork(ctx context.Context) error {
 	c.netMu.Lock()
 	defer c.netMu.Unlock()
-	if c.netRefCount == 0 {
-		if err := c.EnableNetwork(ctx); err != nil {
-			return err
-		}
+	if err := c.EnableNetwork(ctx); err != nil {
+		return err
 	}
 	c.netRefCount++
 	return nil

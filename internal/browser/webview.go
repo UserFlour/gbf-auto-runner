@@ -1,6 +1,8 @@
 package browser
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"sync"
 
 	"gbf-auto-runner/internal/bookmark"
+	"gbf-auto-runner/internal/tarou"
 
 	webview2 "github.com/jchv/go-webview2"
 )
@@ -42,6 +45,7 @@ type Config struct {
 	DataDir        string
 	BookmarkFile   string
 	UISettingsFile string
+	TarouDir       string
 	LogDir         string
 	CDPPort        int
 	Proxy          string // "", "direct" (--no-proxy-server), or proxy URL like "http://127.0.0.1:7897"
@@ -58,6 +62,7 @@ func DefaultConfig() Config {
 		DataDir:        filepath.Join("data", "webview2"),
 		BookmarkFile:   filepath.Join("data", "bookmarks.json"),
 		UISettingsFile: filepath.Join("data", "ui_settings.json"),
+		TarouDir:       filepath.Join("data", "tarou"),
 		LogDir:         "logs",
 		CDPPort:        9222,
 		Proxy:          "direct",
@@ -82,6 +87,7 @@ type Host struct {
 	wv            webview2.WebView
 	bookmarks     *bookmark.Store
 	uiSettings    *UISettingsStore
+	tarou         *tarou.Server
 	recorder      *DebugRecorder
 	planCtrl      PlanController
 	drawerMu      sync.Mutex
@@ -108,6 +114,17 @@ func NewHost(cfg Config) (*Host, error) {
 	}
 	if cfg.CDPPort > 0 && !strings.Contains(existing, "--remote-debugging-port=") {
 		extraArgs = append(extraArgs, fmt.Sprintf("--remote-debugging-port=%d", cfg.CDPPort))
+	}
+	// Prevent Chromium/WebView2 from freezing requestAnimationFrame and throttling JS timers
+	// when the GBF window is occluded by other windows/fullscreen games or minimized during long FA battles.
+	for _, flag := range []string{
+		"--disable-background-timer-throttling",
+		"--disable-renderer-backgrounding",
+		"--disable-backgrounding-occluded-windows",
+	} {
+		if !strings.Contains(existing, flag) {
+			extraArgs = append(extraArgs, flag)
+		}
 	}
 	proxy := strings.TrimSpace(cfg.Proxy)
 	if strings.EqualFold(proxy, "direct") || strings.EqualFold(proxy, "direct://") || strings.EqualFold(proxy, "none") {
@@ -156,19 +173,32 @@ func NewHost(cfg Config) (*Host, error) {
 		}
 	}
 
+	tarouDir := cfg.TarouDir
+	if tarouDir == "" {
+		tarouDir = filepath.Join("data", "tarou")
+	}
+	tarouSrv, err := tarou.NewServer(tarouDir)
+	if err != nil {
+		wv.Destroy()
+		return nil, fmt.Errorf("init tarou local server: %w", err)
+	}
+
 	h := &Host{
 		cfg:        cfg,
 		wv:         wv,
 		bookmarks:  bmStore,
 		uiSettings: uiStore,
+		tarou:      tarouSrv,
 		recorder:   NewDebugRecorder(cfg.LogDir),
 	}
 	h.applyWindowIcon()
 	if err := h.installDebugToolbar(); err != nil {
+		_ = tarouSrv.Close()
 		wv.Destroy()
 		return nil, err
 	}
 	if err := h.installBookmarks(bmStore); err != nil {
+		_ = tarouSrv.Close()
 		wv.Destroy()
 		return nil, err
 	}
@@ -195,9 +225,42 @@ func (h *Host) AttachPlanController(pc PlanController) {
 	h.planCtrl = pc
 }
 
+// AttachTarouCDP hooks CDP WebSocket frame events into the local Tarou battle tracker.
+func (h *Host) AttachTarouCDP(cdp *CDPClient) {
+	if h == nil || h.tarou == nil || cdp == nil {
+		return
+	}
+	cdp.OnEvent(func(ev CDPEvent) {
+		if ev.Method != "Network.webSocketFrameReceived" {
+			return
+		}
+		var p struct {
+			Response struct {
+				PayloadData string `json:"payloadData"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(ev.Params, &p) == nil && strings.HasPrefix(p.Response.PayloadData, "42") {
+			h.tarou.PushWebSocketFrame(p.Response.PayloadData)
+		}
+	})
+}
+
+// EnableTarouNetwork acquires CDP Network events so live battle WebSocket frames reach Tarou continuously.
+func (h *Host) EnableTarouNetwork(ctx context.Context, cdp *CDPClient) {
+	if h == nil || h.tarou == nil || cdp == nil {
+		return
+	}
+	_ = cdp.AcquireNetwork(ctx)
+}
+
 // Run blocks on the native UI message loop until the window is closed or Terminate is called.
 func (h *Host) Run() {
-	defer h.wv.Destroy()
+	defer func() {
+		if h.tarou != nil {
+			_ = h.tarou.Close()
+		}
+		h.wv.Destroy()
+	}()
 	h.wv.Run()
 }
 

@@ -18,6 +18,7 @@ import (
 // Runner provides high-level automation primitives on top of CDP and template matching.
 type Runner struct {
 	CDP          *browser.CDPClient
+	Recorder     *browser.DebugRecorder
 	TemplatesDir string
 	CapturesDir  string
 	Logger       *log.Logger
@@ -35,6 +36,34 @@ func NewRunner(cdp *browser.CDPClient, templatesDir, capturesDir string, logger 
 		CapturesDir:  capturesDir,
 		Logger:       logger,
 		rng:          rand.New(rand.NewSource(time.Now().UnixNano())),
+	}
+}
+
+// SetRecorder attaches a DebugRecorder so workflows can auto-start debug sessions
+// and record state transitions, automated clicks, and forensic failure snapshots.
+func (r *Runner) SetRecorder(rec *browser.DebugRecorder) {
+	r.Recorder = rec
+}
+
+// EnsureDebugStarted auto-starts debug recording if not already active.
+func (r *Runner) EnsureDebugStarted(reason string) {
+	if r != nil && r.Recorder != nil {
+		_, _ = r.Recorder.EnsureStarted(reason)
+	}
+}
+
+// LogStep records a structured workflow step/heartbeat into the active debug session.
+func (r *Runner) LogStep(ev browser.ScriptStepEvent) {
+	if r != nil && r.Recorder != nil {
+		r.Recorder.RecordScriptStep(ev)
+	}
+}
+
+// RecordFailure captures a full forensic failure snapshot (DOM, popups, battle state, screenshot)
+// into the active debug session before recovery navigates away.
+func (r *Runner) RecordFailure(ctx context.Context, rep browser.FailureReport) {
+	if r != nil && r.Recorder != nil {
+		r.Recorder.CaptureFailureSnapshot(ctx, rep)
 	}
 }
 
@@ -103,6 +132,10 @@ type SelectorTarget struct {
 // It temporarily enables overlay passthrough so open UI popups (such as【当前进程】)
 // never intercept automated clicks on underlying game elements.
 func (r *Runner) ClickElement(ctx context.Context, el browser.ElementRect) error {
+	return r.clickElementWithMeta(ctx, "", "", el)
+}
+
+func (r *Runner) clickElementWithMeta(ctx context.Context, selector, filterTxt string, el browser.ElementRect) error {
 	cx := el.X + el.Width/2
 	cy := el.Y + el.Height/2
 	if el.Width > 8 {
@@ -110,6 +143,22 @@ func (r *Runner) ClickElement(ctx context.Context, el browser.ElementRect) error
 	}
 	if el.Height > 8 {
 		cy += (r.rng.Float64() - 0.5) * el.Height * 0.45
+	}
+	if r.Recorder != nil {
+		r.Recorder.RecordScriptClick(browser.ScriptClickEvent{
+			Selector:  selector,
+			FilterTxt: filterTxt,
+			Tag:       el.Tag,
+			ID:        el.ID,
+			ClassName: el.ClassName,
+			Text:      el.Text,
+			ClickX:    cx,
+			ClickY:    cy,
+			RectX:     el.X,
+			RectY:     el.Y,
+			RectW:     el.Width,
+			RectH:     el.Height,
+		})
 	}
 	_, _ = r.CDP.Eval(ctx, "window.__gbfSetOverlayPassthrough && window.__gbfSetOverlayPassthrough(true)")
 	defer func() {
@@ -128,7 +177,7 @@ func (r *Runner) ClickSelector(ctx context.Context, selector string, containsTex
 	if !el.Found || !el.Visible {
 		return false, el, nil
 	}
-	if err := r.ClickElement(ctx, el); err != nil {
+	if err := r.clickElementWithMeta(ctx, selector, containsText, el); err != nil {
 		return false, el, err
 	}
 	return true, el, nil

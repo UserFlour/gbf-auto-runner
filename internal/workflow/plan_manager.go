@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gbf-auto-runner/internal/browser"
 )
 
 // FolderConfig defines a collapsible directory group in the【脚本规划】page.
@@ -237,6 +239,13 @@ func (m *PlanManager) ToggleRun() (string, error) {
 		m.appendLogLocked("用户手动停止脚本")
 		raw, err := json.Marshal(m.status)
 		m.mu.Unlock()
+		if m.runner != nil {
+			m.runner.LogStep(browser.ScriptStepEvent{
+				Mode:    "self",
+				Phase:   "queue",
+				Message: "用户手动停止自发脚本",
+			})
+		}
 		return string(raw), err
 	}
 
@@ -281,6 +290,9 @@ func (m *PlanManager) ToggleRun() (string, error) {
 	raw, err := json.Marshal(m.status)
 	m.mu.Unlock()
 
+	if m.runner != nil {
+		m.runner.EnsureDebugStarted(fmt.Sprintf("启动自发队列（共 %d 个任务）", len(queue)))
+	}
 	go m.executeQueue(ctx, queue)
 	return string(raw), err
 }
@@ -301,6 +313,13 @@ func (m *PlanManager) ToggleAssist() (string, error) {
 		m.appendLogLocked("用户手动停止救援")
 		raw, err := json.Marshal(m.status)
 		m.mu.Unlock()
+		if m.runner != nil {
+			m.runner.LogStep(browser.ScriptStepEvent{
+				Mode:    "assist",
+				Phase:   "queue",
+				Message: "用户手动停止救援脚本",
+			})
+		}
 		return string(raw), err
 	}
 
@@ -329,6 +348,9 @@ func (m *PlanManager) ToggleAssist() (string, error) {
 	raw, err := json.Marshal(m.status)
 	m.mu.Unlock()
 
+	if m.runner != nil {
+		m.runner.EnsureDebugStarted(fmt.Sprintf("启动自动救援（目标 %d 次，战斗模式=%s）", cfg.TargetCount, cfg.BattleMode))
+	}
 	go m.executeAssist(ctx, cfg)
 	return string(raw), err
 }
@@ -395,8 +417,16 @@ func (m *PlanManager) executeAssist(ctx context.Context, cfg AssistConfig) {
 	m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
 	m.status.CurrentStep = m.status.OverallResult
 	m.appendLogLocked("救援结束：" + m.status.OverallResult)
+	overall := m.status.OverallResult
 	doneMsg := buildNotifySummary(m.status.Summaries)
 	m.mu.Unlock()
+	if m.runner != nil {
+		m.runner.LogStep(browser.ScriptStepEvent{
+			Mode:    "assist",
+			Phase:   "queue",
+			Message: "救援结束：" + overall,
+		})
+	}
 	m.fireOnComplete("GBF 救援脚本已完成", doneMsg)
 }
 
@@ -434,6 +464,7 @@ func (m *PlanManager) executeQueue(ctx context.Context, queue []TaskConfig) {
 		m.mu.Unlock()
 
 		loopCfg := DefaultQuestLoopConfig()
+		loopCfg.TaskName = task.Name
 		loopCfg.QuestURL = task.QuestURL
 		loopCfg.MaxRuns = task.Count
 		loopCfg.OnProgress = func(succeeded, failed, target int, step string) {
@@ -515,8 +546,16 @@ func (m *PlanManager) executeQueue(ctx context.Context, queue []TaskConfig) {
 	m.status.OverallResult = buildOverallResult(m.status.State, m.status.Summaries)
 	m.status.CurrentStep = m.status.OverallResult
 	m.appendLogLocked("队列结束：" + m.status.OverallResult)
+	overall := m.status.OverallResult
 	doneMsg := buildNotifySummary(m.status.Summaries)
 	m.mu.Unlock()
+	if m.runner != nil {
+		m.runner.LogStep(browser.ScriptStepEvent{
+			Mode:    "self",
+			Phase:   "queue",
+			Message: "自发队列结束：" + overall,
+		})
+	}
 	m.fireOnComplete("GBF 自发脚本已完成", doneMsg)
 }
 

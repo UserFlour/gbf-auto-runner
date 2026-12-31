@@ -1,0 +1,2 @@
+import{D as e}from"./utils-BaENeQ0U.js";function t(t,n){let{time:r,speed:i}=e(t);return{partyKey:t.deck&&t.deck.npcs.every(e=>e.masterId)?t.deck.leader.masterId+t.deck.npcs.map(e=>e.masterId).join(``):``,userName:n,questId:t.quest_id,raidId:t.raid_id,bossImage:t.imgId,turn:t.turn,createTime:t.startTimestamp,realTime:r,realSpeed:i,point:t.point,damage:t.damage,isSolo:t.isSolo,deck:t.deck,detail:{player:t.player.map(({condition:e,...t})=>t),actionQueue:t.actionQueue},noReload:t.noReload}}export{t};
+//# sourceMappingURL=build-DPkuHHCQ.js.map

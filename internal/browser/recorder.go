@@ -33,6 +33,84 @@ type PageEvent struct {
 	Buttons []ElementRect `json:"buttons"`
 }
 
+// ScriptStepEvent records automation workflow state transitions and heartbeats.
+type ScriptStepEvent struct {
+	Mode      string         `json:"mode,omitempty"`   // "self" | "assist" | "queue"
+	Task      string         `json:"task,omitempty"`   // Task name
+	Round     int            `json:"round,omitempty"`  // 1-based current round
+	Target    int            `json:"target,omitempty"` // Target rounds
+	Succeeded int            `json:"succeeded,omitempty"`
+	Failed    int            `json:"failed,omitempty"`
+	Phase     string         `json:"phase,omitempty"` // "supporter" | "raid" | "result" | "heartbeat" | "assist" | "queue"
+	URL       string         `json:"url,omitempty"`
+	Message   string         `json:"message"`
+	Extra     map[string]any `json:"extra,omitempty"`
+}
+
+// ScriptClickEvent records an automated CDP click dispatched by the workflow runner.
+type ScriptClickEvent struct {
+	Selector  string  `json:"selector"`
+	FilterTxt string  `json:"filterText,omitempty"`
+	URL       string  `json:"url,omitempty"`
+	Tag       string  `json:"tag"`
+	ID        string  `json:"id"`
+	ClassName string  `json:"className"`
+	Text      string  `json:"text"`
+	ClickX    float64 `json:"clickX"`
+	ClickY    float64 `json:"clickY"`
+	RectX     float64 `json:"rectX"`
+	RectY     float64 `json:"rectY"`
+	RectW     float64 `json:"rectW"`
+	RectH     float64 `json:"rectH"`
+}
+
+// FailureReport provides workflow-side context when a round fails, stalls, or pauses.
+type FailureReport struct {
+	Kind             string         `json:"kind"` // "round_fail" | "circuit_breaker" | "safety_pause"
+	Mode             string         `json:"mode"` // "self" | "assist"
+	Task             string         `json:"task"`
+	Round            int            `json:"round"`
+	Target           int            `json:"target"`
+	Phase            string         `json:"phase"`
+	Reason           string         `json:"reason"`
+	URL              string         `json:"url"`
+	StuckForMs       int64          `json:"stuckForMs"`
+	RaidElapsedMs    int64          `json:"raidElapsedMs,omitempty"`
+	BattleIdleMs     int64          `json:"battleIdleMs,omitempty"`
+	WaitingAfterWipe bool           `json:"waitingAfterWipe,omitempty"`
+	NetAcquired      bool           `json:"netAcquired"`
+	LastBattleSig    string         `json:"lastBattleSig,omitempty"`
+	CDPError         string         `json:"cdpError,omitempty"`
+	Extra            map[string]any `json:"extra,omitempty"`
+}
+
+type failureDOMProbe struct {
+	URL             string `json:"url"`
+	Title           string `json:"title"`
+	ReadyState      string `json:"readyState"`
+	VisibilityState string `json:"visibilityState"`
+	HasFocus        bool   `json:"hasFocus"`
+	Viewport        string `json:"viewport"`
+	ActivePopups    []struct {
+		Selector string   `json:"selector"`
+		Class    string   `json:"class"`
+		Title    string   `json:"title"`
+		Body     string   `json:"body"`
+		Buttons  []string `json:"buttons"`
+	} `json:"activePopups"`
+	BattleState map[string]any `json:"battleState,omitempty"`
+	KeyElements []struct {
+		Selector string `json:"selector"`
+		Found    bool   `json:"found"`
+		Visible  bool   `json:"visible"`
+		InView   bool   `json:"inView"`
+		Class    string `json:"class,omitempty"`
+		Rect     string `json:"rect,omitempty"`
+		Text     string `json:"text,omitempty"`
+	} `json:"keyElements"`
+	OuterHTML string `json:"outerHTML,omitempty"`
+}
+
 // RecorderStatus is returned to the WebView toolbar UI.
 type RecorderStatus struct {
 	Active     bool   `json:"active"`
@@ -75,7 +153,9 @@ type DebugRecorder struct {
 	logFile          *os.File
 	pageSeq          int
 	netSeq           int
+	failSeq          int
 	eventCount       int
+	lastWSLogAt      time.Time
 	pendingNet       map[string]*pendingNetReq
 }
 
@@ -130,6 +210,29 @@ func (r *DebugRecorder) Toggle() (RecorderStatus, error) {
 	return r.Start()
 }
 
+// EnsureStarted guarantees debug recording is active (auto-starting a session if currently off)
+// and logs an initial SCRIPT event describing why it was started.
+func (r *DebugRecorder) EnsureStarted(reason string) (RecorderStatus, error) {
+	r.mu.Lock()
+	alreadyActive := r.active
+	r.mu.Unlock()
+
+	st, err := r.Start()
+	if err != nil {
+		return st, err
+	}
+	if reason != "" {
+		prefix := "自动开启 Debug 录制: "
+		if alreadyActive {
+			prefix = "复用已开启的 Debug 录制: "
+		}
+		r.RecordScriptStep(ScriptStepEvent{
+			Phase:   "debug",
+			Message: prefix + reason,
+		})
+	}
+	return st, nil
+}
 // Start begins a new debug recording session and enables CDP network capture.
 func (r *DebugRecorder) Start() (RecorderStatus, error) {
 	r.mu.Lock()
@@ -151,11 +254,11 @@ func (r *DebugRecorder) Start() (RecorderStatus, error) {
 	r.mu.Unlock()
 
 	if cdp != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := cdp.AcquireNetwork(ctx); err != nil {
-			fmt.Printf("\n[debug] 警告: 启用 CDP 抓包失败 (%v)，将继续记录页面与点击\ngbf> ", err)
-		}
-		cancel()
+		go func(client *CDPClient) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = client.AcquireNetwork(ctx)
+			cancel()
+		}(cdp)
 	}
 
 	fmt.Printf("\n[debug] 已开启录制会话: %s (页面 + 点击 + XHR/Fetch 抓包，每 5 分钟自动分目录)\ngbf> ", relDir)
@@ -187,6 +290,9 @@ func (r *DebugRecorder) openSegmentLocked(now time.Time) error {
 	if err := os.MkdirAll(filepath.Join(absDir, "net"), 0o755); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Join(absDir, "failures"), 0o755); err != nil {
+		return err
+	}
 
 	jsonlF, err := os.OpenFile(filepath.Join(absDir, "timeline.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -205,6 +311,7 @@ func (r *DebugRecorder) openSegmentLocked(now time.Time) error {
 	r.logFile = logF
 	r.pageSeq = 0
 	r.netSeq = 0
+	r.failSeq = 0
 	return nil
 }
 
@@ -310,6 +417,288 @@ func (r *DebugRecorder) RecordClick(ev ClickEvent) {
 	r.writeLogLocked(fmt.Sprintf("[%s] [CLICK] %s | <%s id=%q class=%q> selector=%q pos=(%.0f,%.0f) text=%q\n",
 		ts, ev.URL, ev.Tag, ev.ID, ev.ClassName, ev.Selector, ev.X, ev.Y, ev.Text))
 }
+
+// RecordScriptStep appends a workflow state / heartbeat entry to the timeline.
+func (r *DebugRecorder) RecordScriptStep(ev ScriptStepEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.active {
+		return
+	}
+
+	now := time.Now()
+	r.maybeRotateLocked(now)
+	ts := now.Format("15:04:05.000")
+	r.writeJSONLLocked(now, "SCRIPT", ev)
+
+	var ctxParts []string
+	if ev.Mode != "" {
+		ctxParts = append(ctxParts, ev.Mode)
+	}
+	if ev.Task != "" {
+		if ev.Target > 0 {
+			ctxParts = append(ctxParts, fmt.Sprintf("%s %d/%d", ev.Task, ev.Round, ev.Target))
+		} else {
+			ctxParts = append(ctxParts, ev.Task)
+		}
+	}
+	if ev.Phase != "" {
+		ctxParts = append(ctxParts, ev.Phase)
+	}
+	tag := ""
+	if len(ctxParts) > 0 {
+		tag = "[" + strings.Join(ctxParts, " | ") + "] "
+	}
+	urlSuffix := ""
+	if ev.URL != "" {
+		urlSuffix = " | url=" + ev.URL
+	}
+	extraSuffix := ""
+	if len(ev.Extra) > 0 {
+		if b, err := json.Marshal(ev.Extra); err == nil {
+			extraSuffix = " | extra=" + string(b)
+		}
+	}
+	r.writeLogLocked(fmt.Sprintf("[%s] [SCRIPT] %s%s%s%s\n", ts, tag, ev.Message, urlSuffix, extraSuffix))
+}
+
+// RecordScriptClick appends an automated CDP click entry to the timeline.
+func (r *DebugRecorder) RecordScriptClick(ev ScriptClickEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.active {
+		return
+	}
+
+	now := time.Now()
+	r.maybeRotateLocked(now)
+	ts := now.Format("15:04:05.000")
+	r.writeJSONLLocked(now, "SCRIPT_CLICK", ev)
+	r.writeLogLocked(fmt.Sprintf("[%s] [SCRIPT_CLICK] selector=%q -> <%s id=%q class=%q> click=(%.1f,%.1f) rect=(%.0f,%.0f %.0fx%.0f) text=%q | url=%s\n",
+		ts, ev.Selector, ev.Tag, ev.ID, ev.ClassName, ev.ClickX, ev.ClickY, ev.RectX, ev.RectY, ev.RectW, ev.RectH, ev.Text, ev.URL))
+}
+
+// CaptureFailureSnapshot collects a synchronous forensic dump (live DOM HTML, popup & gGameStatus probe,
+// and viewport PNG screenshot) right at the moment of a failure/stall/pause before recovery navigates away.
+func (r *DebugRecorder) CaptureFailureSnapshot(ctx context.Context, rep FailureReport) {
+	r.mu.Lock()
+	active := r.active
+	cdp := r.cdp
+	r.mu.Unlock()
+	if !active {
+		return
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var probe failureDOMProbe
+	var pngBytes []byte
+	var probeErrStr, shotErrStr string
+
+	if cdp != nil {
+		pCtx, pCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		v, err := cdp.Eval(pCtx, failureProbeJS)
+		pCancel()
+		if err != nil {
+			probeErrStr = err.Error()
+		} else if rawStr, ok := v.(string); ok && rawStr != "" {
+			_ = json.Unmarshal([]byte(rawStr), &probe)
+		}
+
+		sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		_, shot, err := cdp.Screenshot(sCtx)
+		sCancel()
+		if err != nil {
+			shotErrStr = err.Error()
+		} else {
+			pngBytes = shot
+		}
+	}
+
+	if rep.URL == "" && probe.URL != "" {
+		rep.URL = probe.URL
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.active {
+		return
+	}
+
+	now := time.Now()
+	r.maybeRotateLocked(now)
+	r.failSeq++
+	slug := slugFromURL(rep.URL)
+	baseName := fmt.Sprintf("fail_%03d_%s", r.failSeq, slug)
+
+	var htmlRel, pngRel, jsonRel string
+	if probe.OuterHTML != "" {
+		htmlRel = filepath.Join("failures", baseName+".html")
+		_ = os.WriteFile(filepath.Join(r.absSessionDir, htmlRel), []byte(probe.OuterHTML), 0o644)
+		probe.OuterHTML = "" // omit raw HTML from JSON summary
+	}
+	if len(pngBytes) > 0 {
+		pngRel = filepath.Join("failures", baseName+".png")
+		_ = os.WriteFile(filepath.Join(r.absSessionDir, pngRel), pngBytes, 0o644)
+	}
+
+	fullDoc := map[string]any{
+		"timestamp":       now.Format("2006-01-02T15:04:05.000Z07:00"),
+		"report":          rep,
+		"domProbe":        probe,
+		"probeError":      probeErrStr,
+		"screenshotError": shotErrStr,
+		"htmlFile":        htmlRel,
+		"screenshotFile":  pngRel,
+	}
+	jsonRel = filepath.Join("failures", baseName+".json")
+	if jb, err := json.MarshalIndent(fullDoc, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(r.absSessionDir, jsonRel), jb, 0o644)
+	}
+	fullDoc["jsonFile"] = jsonRel
+
+	r.writeJSONLLocked(now, "SCRIPT_FAIL", fullDoc)
+
+	ts := now.Format("15:04:05.000")
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[%s] [SCRIPT_FAIL] kind=%s mode=%s task=%q round=%d/%d phase=%s | reason=%s\n",
+		ts, rep.Kind, rep.Mode, rep.Task, rep.Round, rep.Target, rep.Phase, rep.Reason))
+	sb.WriteString(fmt.Sprintf("    url=%s | stuck=%dms raidElapsed=%dms battleIdle=%dms wipeWait=%v netAcquired=%v\n",
+		rep.URL, rep.StuckForMs, rep.RaidElapsedMs, rep.BattleIdleMs, rep.WaitingAfterWipe, rep.NetAcquired))
+	if rep.CDPError != "" || probeErrStr != "" {
+		sb.WriteString(fmt.Sprintf("    cdpErr=%q probeErr=%q\n", rep.CDPError, probeErrStr))
+	}
+	if probe.VisibilityState != "" || probe.Viewport != "" {
+		sb.WriteString(fmt.Sprintf("    page: visibility=%s focus=%v ready=%s viewport=%s\n",
+			probe.VisibilityState, probe.HasFocus, probe.ReadyState, probe.Viewport))
+	}
+	if len(probe.ActivePopups) > 0 {
+		for _, pop := range probe.ActivePopups {
+			sb.WriteString(fmt.Sprintf("    popup: %s class=%q title=%q body=%q buttons=%v\n",
+				pop.Selector, pop.Class, pop.Title, truncateStr(pop.Body, 140), pop.Buttons))
+		}
+	} else {
+		sb.WriteString("    popup: (none visible)\n")
+	}
+	if len(probe.BattleState) > 0 {
+		if b, err := json.Marshal(probe.BattleState); err == nil {
+			sb.WriteString(fmt.Sprintf("    battleState: %s\n", string(b)))
+		}
+	}
+	var visBtns []string
+	for _, ke := range probe.KeyElements {
+		if ke.Found {
+			visBtns = append(visBtns, fmt.Sprintf("%s(vis=%v,inView=%v,rect=%s)", ke.Selector, ke.Visible, ke.InView, ke.Rect))
+		}
+	}
+	if len(visBtns) > 0 {
+		sb.WriteString(fmt.Sprintf("    controls: %s\n", strings.Join(visBtns, "; ")))
+	}
+	sb.WriteString(fmt.Sprintf("    files: json=%s html=%s png=%s\n", jsonRel, htmlRel, pngRel))
+	r.writeLogLocked(sb.String())
+}
+
+const failureProbeJS = `(() => {
+	try {
+		const out = {
+			url: location.href || '',
+			title: document.title || '',
+			readyState: document.readyState || '',
+			visibilityState: document.visibilityState || '',
+			hasFocus: document.hasFocus ? document.hasFocus() : false,
+			viewport: window.innerWidth + 'x' + window.innerHeight + '@' + (window.devicePixelRatio || 1),
+			activePopups: [],
+			battleState: null,
+			keyElements: [],
+			outerHTML: document.documentElement ? document.documentElement.outerHTML : ''
+		};
+
+		const isVis = (el) => {
+			if (!el) return false;
+			const st = window.getComputedStyle(el);
+			if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return false;
+			const r = el.getBoundingClientRect();
+			return r.width > 2 && r.height > 2;
+		};
+
+		const popNodes = document.querySelectorAll('div#pop > div, div#pop-force > div, div.cnt-error');
+		for (const p of popNodes) {
+			if (!isVis(p)) continue;
+			const hdr = p.querySelector('.prt-popup-header, .prt-popup-header-sm, .txt-error-title');
+			const bdy = p.querySelector('.prt-popup-body, .prt-popup-body-sm, .txt-popup-body, .txt-message');
+			const btns = [];
+			p.querySelectorAll('[class*="btn-"]').forEach((b) => {
+				if (isVis(b)) btns.push((typeof b.className === 'string' ? b.className.trim() : b.tagName));
+			});
+			out.activePopups.push({
+				selector: p.parentElement && p.parentElement.id ? ('#' + p.parentElement.id) : p.tagName.toLowerCase(),
+				class: typeof p.className === 'string' ? p.className.trim() : '',
+				title: hdr ? (hdr.innerText || hdr.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80) : '',
+				body: bdy ? (bdy.innerText || bdy.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 240) : '',
+				buttons: btns
+			});
+		}
+
+		if (window.stage && window.stage.gGameStatus) {
+			const s = window.stage.gGameStatus;
+			const bs = {
+				turn: s.turn || 0,
+				auto_attack: s.auto_attack || 0,
+				attacking: s.attacking || 0,
+				lock: s.lock || 0,
+				finish: s.finish || 0
+			};
+			if (s.boss && Array.isArray(s.boss.param)) {
+				bs.boss = s.boss.param.map((b) => b ? { hp: b.hp, hpmax: b.hpmax, alive: b.alive, recast: b.recast } : null);
+			}
+			if (s.player && Array.isArray(s.player.param)) {
+				bs.party = s.player.param.map((p) => p ? { name: p.name, hp: p.hp, hpmax: p.hpmax, alive: p.alive, recast: p.recast } : null);
+			}
+			out.battleState = bs;
+		}
+
+		const watchSels = [
+			'div.cnt-raid > div.btn-auto',
+			'.btn-ready-auto',
+			'.btn-attack-start',
+			'.btn-result',
+			'.btn-revival',
+			'div.cnt-raid .prt-tips',
+			'div#pop .btn-usual-ok',
+			'div#pop .btn-usual-close',
+			'div#pop .btn-cheer',
+			'div#pop-force .btn-usual-ok',
+			'.btn-supporter.lis-supporter',
+			'.btn-usual-ok.se-quest-start',
+			'div#cnt-result'
+		];
+		for (const sel of watchSels) {
+			const el = document.querySelector(sel);
+			if (!el) {
+				out.keyElements.push({ selector: sel, found: false, visible: false, inView: false });
+				continue;
+			}
+			const r = el.getBoundingClientRect();
+			const vis = isVis(el);
+			const inView = vis && r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight;
+			out.keyElements.push({
+				selector: sel,
+				found: true,
+				visible: vis,
+				inView: inView,
+				class: typeof el.className === 'string' ? el.className.trim() : '',
+				rect: Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height),
+				text: (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40)
+			});
+		}
+
+		return JSON.stringify(out);
+	} catch (e) {
+		return JSON.stringify({ url: location.href || '', title: 'probe_exception: ' + String(e) });
+	}
+})()`
 
 func (r *DebugRecorder) handleCDPEvent(ev CDPEvent) {
 	r.mu.Lock()
@@ -458,6 +847,89 @@ func (r *DebugRecorder) handleCDPEvent(ev CDPEvent) {
 			r.writeLogLocked(fmt.Sprintf("[%s] [NET_RES] %d %s %s\n",
 				ts, req.Status, req.Method, req.URL))
 		}
+		r.mu.Unlock()
+
+	case "Network.loadingFailed":
+		var p struct {
+			RequestID     string `json:"requestId"`
+			Type          string `json:"type"`
+			ErrorText     string `json:"errorText"`
+			Canceled      bool   `json:"canceled"`
+			BlockedReason string `json:"blockedReason"`
+		}
+		if err := json.Unmarshal(ev.Params, &p); err != nil {
+			return
+		}
+		r.mu.Lock()
+		req, ok := r.pendingNet[p.RequestID]
+		if ok {
+			delete(r.pendingNet, p.RequestID)
+		}
+		if !r.active {
+			r.mu.Unlock()
+			return
+		}
+		// Only log tracked business requests (skip static images/audio cancellations).
+		if !ok && p.Type != "XHR" && p.Type != "Fetch" && p.Type != "Document" {
+			r.mu.Unlock()
+			return
+		}
+		method, u := "", ""
+		if ok {
+			method = req.Method
+			u = req.URL
+		}
+		now := time.Now()
+		r.maybeRotateLocked(now)
+		ts := now.Format("15:04:05.000")
+		r.writeJSONLLocked(now, "NET_FAIL", map[string]any{
+			"requestId":     p.RequestID,
+			"type":          p.Type,
+			"method":        method,
+			"url":           u,
+			"errorText":     p.ErrorText,
+			"canceled":      p.Canceled,
+			"blockedReason": p.BlockedReason,
+		})
+		r.writeLogLocked(fmt.Sprintf("[%s] [NET_FAIL] (%s) %s %s | err=%q canceled=%v blocked=%q\n",
+			ts, p.Type, method, u, p.ErrorText, p.Canceled, p.BlockedReason))
+		r.mu.Unlock()
+
+	case "Network.webSocketFrameReceived", "Network.webSocketFrameSent":
+		var p struct {
+			Response struct {
+				PayloadData string `json:"payloadData"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal(ev.Params, &p); err != nil {
+			return
+		}
+		payload := strings.TrimSpace(p.Response.PayloadData)
+		// Ignore Engine.IO ping/pong/noop frames ("2", "3", "6").
+		if len(payload) <= 2 {
+			return
+		}
+		dir := "WS_RX"
+		if ev.Method == "Network.webSocketFrameSent" {
+			dir = "WS_TX"
+		}
+		r.mu.Lock()
+		if !r.active {
+			r.mu.Unlock()
+			return
+		}
+		now := time.Now()
+		// Throttle noisy mvpUpdate broadcasts to at most once every 10s so timeline.log stays crisp.
+		if strings.Contains(payload, `"mvpUpdate"`) && !strings.Contains(payload, `"bossUpdate"`) && now.Sub(r.lastWSLogAt) < 10*time.Second {
+			r.mu.Unlock()
+			return
+		}
+		r.lastWSLogAt = now
+		r.maybeRotateLocked(now)
+		ts := now.Format("15:04:05.000")
+		short := strings.ReplaceAll(truncateStr(payload, 260), "\n", " ")
+		r.writeJSONLLocked(now, dir, map[string]any{"payload": short})
+		r.writeLogLocked(fmt.Sprintf("[%s] [%s] %s\n", ts, dir, short))
 		r.mu.Unlock()
 	}
 }

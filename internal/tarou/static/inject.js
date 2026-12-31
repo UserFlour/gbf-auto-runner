@@ -1,0 +1,2 @@
+(function(){(()=>{let e=0,t=document.currentScript,n=new URLSearchParams(t.src.split(`?`)[1]).get(`extensionId`);if(!n)return;let r=setInterval(()=>{typeof $<`u`||typeof jQuery<`u`?(clearInterval(r),$(document).ajaxSuccess((e,t,r,i)=>{try{if(typeof r.url!=`string`)return;let e=new URL(r.url,location.href).href,t=typeof r.data==`string`?r.data:r.data==null?null:JSON.stringify(r.data);document.dispatchEvent(new CustomEvent(n,{detail:JSON.stringify({url:e,requestData:t,responseData:i})}))}catch{}})):e++>100&&clearInterval(r)},100)})()})();
+//# sourceMappingURL=inject.js.map

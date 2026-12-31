@@ -50,6 +50,7 @@ func main() {
 
 	cdp := browser.NewCDPClient(cfg.CDPPort)
 	host.Recorder().AttachCDP(cdp)
+	host.AttachTarouCDP(cdp)
 
 	runner := workflow.NewRunner(
 		cdp,
@@ -57,6 +58,7 @@ func main() {
 		filepath.Join("assets", "captures"),
 		log.New(io.Discard, "", 0),
 	)
+	runner.SetRecorder(host.Recorder())
 	planMgr, err := workflow.NewPlanManager(runner, filepath.Join("data", "plan.json"))
 	if err != nil {
 		log.Fatalf("初始化脚本规划管理器失败: %v", err)
@@ -68,7 +70,11 @@ func main() {
 
 	// Connect to WebView2 CDP endpoint in background once the window initializes.
 	go func() {
-		_ = cdp.WaitAndConnect(rootCtx, 20*time.Second)
+		if err := cdp.WaitAndConnect(rootCtx, 20*time.Second); err == nil {
+			netCtx, cancel := context.WithTimeout(rootCtx, 3*time.Second)
+			host.EnableTarouNetwork(netCtx, cdp)
+			cancel()
+		}
 	}()
 
 	// Blocks on native Win32 UI loop until the window is closed.

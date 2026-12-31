@@ -10,15 +10,26 @@ const gbfInitJS = `(() => {
 
 	const DRAWER_HOST_ID = '__gbf-auto-drawer-host';
 	const TOOL_BTN_ID = '__gbf-tool-entry-btn';
+	const TAROU_BTN_ID = '__gbf-tarou-entry-btn';
 	const FALLBACK_BTN_ID = '__gbf-tool-fallback-btn';
+	const TAROU_FALLBACK_BTN_ID = '__gbf-tarou-fallback-btn';
+	const TAROU_BG_FRAME_ID = '__gbf-tarou-bg-frame';
+	const TAROU_MODAL_ID = '__gbf-tarou-modal-host';
+	const DRAWER_MODE_KEY = '__gbf_drawer_mode';
 	const STYLE_ID = '__gbf-auto-clean-style';
 	const ZOOM_STYLE_ID = '__gbf-auto-zoom-style';
 	const BRIGHT_OVERLAY_ID = '__gbf-auto-bright-overlay';
 	const LAST_QUEST_KEY = '__gbf_auto_last_quest_url';
-	const PANEL_WIDTH = 340;
+	const PANEL_WIDTH = 360;
 
 	let debugActive = false;
 	let drawerOpen = false;
+	let drawerMode = 'tool'; // 'tool' | 'tarou'
+	try {
+		const savedMode = sessionStorage.getItem(DRAWER_MODE_KEY);
+		if (savedMode === 'tarou' || savedMode === 'tool') drawerMode = savedMode;
+	} catch (_) {}
+	let tarouEndpoints = null;
 	let pageCaptureTimer = null;
 	let currentZoom = 1.0;
 	let currentBrightness = 1.0;
@@ -101,8 +112,47 @@ const gbfInitJS = `(() => {
 			#${TOOL_BTN_ID}.running .dot { background: #3fb950; box-shadow: 0 0 6px #3fb950; }
 			#${TOOL_BTN_ID}.debugging .dot { background: #f85149; box-shadow: 0 0 6px #f85149; }
 
+			/* 位于【工具】按钮正上方的【太郎】入口按钮 */
+			#${TAROU_BTN_ID} {
+				position: fixed;
+				bottom: 62px;
+				z-index: 2147483645;
+				width: 48px;
+				height: 44px;
+				border-radius: 6px;
+				border: 1px solid #d29922;
+				background: linear-gradient(180deg, #3b2a1a 0%, #22170e 100%);
+				color: #ffd88a;
+				font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+				font-size: 12px;
+				font-weight: 700;
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				justify-content: center;
+				gap: 2px;
+				cursor: pointer;
+				box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+				user-select: none;
+				box-sizing: border-box;
+			}
+			#${TAROU_BTN_ID}:hover {
+				filter: brightness(1.18);
+			}
+			#${TAROU_BTN_ID}.open {
+				border-color: #f0883e;
+				background: linear-gradient(180deg, #bd561d 0%, #7a320d 100%);
+				color: #ffffff;
+			}
+			#${TAROU_BTN_ID} .sub {
+				font-size: 9px;
+				font-weight: 600;
+				opacity: 0.85;
+				line-height: 1;
+			}
+
 			/* 非游戏页（如登录页）没有 cnt-submenu-navi-vertical 时的右下角兜底入口 */
-			#${FALLBACK_BTN_ID} {
+			#${FALLBACK_BTN_ID}, #${TAROU_FALLBACK_BTN_ID} {
 				position: fixed;
 				bottom: 12px;
 				right: 8px;
@@ -118,6 +168,12 @@ const gbfInitJS = `(() => {
 				cursor: pointer;
 				user-select: none;
 				box-shadow: 0 2px 8px rgba(0,0,0,0.45);
+			}
+			#${TAROU_FALLBACK_BTN_ID} {
+				bottom: 44px;
+				border-color: #d29922;
+				background: rgba(45, 29, 16, 0.94);
+				color: #ffd88a;
 			}
 		` + "`" + `;
 		document.head.appendChild(style);
@@ -158,7 +214,9 @@ const gbfInitJS = `(() => {
 			#gree-game-container,
 			#${DRAWER_HOST_ID},
 			#${TOOL_BTN_ID},
-			#${FALLBACK_BTN_ID} {
+			#${TAROU_BTN_ID},
+			#${FALLBACK_BTN_ID},
+			#${TAROU_FALLBACK_BTN_ID} {
 				zoom: ${currentZoom} !important;
 			}
 		` + "`" + `;
@@ -282,7 +340,7 @@ const gbfInitJS = `(() => {
 	// 4. Debug 模式采集工具（页面快照 + 点击路径）
 	function isOurOverlay(el) {
 		if (!el || !el.closest) return false;
-		return !!el.closest('#' + DRAWER_HOST_ID + ', #' + TOOL_BTN_ID + ', #' + FALLBACK_BTN_ID + ', #__gbf-bm-dock-host');
+		return !!el.closest('#' + DRAWER_HOST_ID + ', #' + TOOL_BTN_ID + ', #' + TAROU_BTN_ID + ', #' + FALLBACK_BTN_ID + ', #' + TAROU_FALLBACK_BTN_ID + ', #' + TAROU_MODAL_ID + ', #__gbf-bm-dock-host');
 	}
 
 	function buildSelectorPath(el) {
@@ -412,7 +470,125 @@ const gbfInitJS = `(() => {
 		e.preventDefault();
 	}, true);
 
-	// 6. 侧边栏开关（自动向右扩展/收起 WebView2 窗口，不遮挡游戏）
+	// 5b. 太郎（Tarou）本地数据桥接：捕获 GBF 页面 jQuery Ajax 数据并推送到本地解析器
+	let tarouAjaxHooked = false;
+	function ensureTarouAjaxHook() {
+		if (tarouAjaxHooked) return;
+		const jq = window.jQuery || window.$;
+		if (!jq || !jq(document) || typeof jq(document).ajaxSuccess !== 'function') return;
+		tarouAjaxHooked = true;
+		jq(document).ajaxSuccess((_ev, _xhr, settings, data) => {
+			try {
+				if (!settings || typeof settings.url !== 'string') return;
+				const url = new URL(settings.url, location.href).href;
+				const requestData = typeof settings.data === 'string'
+					? settings.data
+					: (settings.data == null ? null : JSON.stringify(settings.data));
+				const payload = JSON.stringify({
+					url: url,
+					requestData: requestData,
+					responseData: data
+				});
+				if (tarouEndpoints && tarouEndpoints.baseUrl) {
+					fetch(tarouEndpoints.baseUrl + '/__tarou_local/ingest', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: payload
+					}).catch(() => {});
+				} else if (typeof window.__gbfTarouAjax === 'function') {
+					window.__gbfTarouAjax(payload).catch(() => {});
+				}
+			} catch (_) {}
+		});
+	}
+	setInterval(ensureTarouAjaxHook, 500);
+	ensureTarouAjaxHook();
+
+	// 接收太郎 iframe 的导航、弹窗与通知消息
+	function closeTarouModal() {
+		const m = document.getElementById(TAROU_MODAL_ID);
+		if (m) m.remove();
+	}
+
+	function openTarouPopupModal(popupUrl, prefW, prefH) {
+		closeTarouModal();
+		if (!document.body || !popupUrl) return;
+		const wrap = document.createElement('div');
+		wrap.id = TAROU_MODAL_ID;
+		wrap.style.cssText = 'position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:12px;';
+
+		const box = document.createElement('div');
+		const w = Math.min(Math.max(Number(prefW) || 680, 340), Math.max(340, window.innerWidth - 24));
+		const h = Math.min(Math.max(Number(prefH) || 580, 360), Math.max(360, window.innerHeight - 24));
+		box.style.cssText = 'width:' + w + 'px;height:' + h + 'px;max-width:calc(100vw - 20px);max-height:calc(100vh - 20px);background:#181a20;border:1px solid rgba(255,255,255,0.2);border-radius:8px;box-shadow:0 12px 36px rgba(0,0,0,0.65);display:flex;flex-direction:column;overflow:hidden;';
+
+		const bar = document.createElement('div');
+		bar.style.cssText = 'height:32px;padding:0 10px;background:#21262d;border-bottom:1px solid rgba(255,255,255,0.12);display:flex;align-items:center;justify-content:space-between;color:#e6edf3;font-family:"Segoe UI","Microsoft YaHei",sans-serif;font-size:12px;font-weight:700;user-select:none;';
+		const viewTag = (popupUrl.split('?')[1] || '').trim();
+		const titleMap = {
+			Settings: '太郎 · 设置',
+			UserInfo: '太郎 · 玩家信息与本地讨伐统计',
+			Help: '太郎 · 帮助说明',
+			ExportRecord: '太郎 · 战斗详情与操作轴',
+			NpcDetail: '太郎 · 角色详情',
+			BuildCompare: '太郎 · 编成配置对比',
+			GachaRecord: '太郎 · 抽卡记录',
+			ArtifactRule: '太郎 · 神器规则',
+			ArtifactBox: '太郎 · 神器盒',
+			DungeonMap: '太郎 · 沙盒肉鸽地图',
+			RewardList: '太郎 · 奖励列表'
+		};
+		const titleSpan = document.createElement('span');
+		titleSpan.textContent = titleMap[viewTag] || '太郎详情窗口';
+
+		const closeBtn = document.createElement('button');
+		closeBtn.textContent = '关闭 ✕';
+		closeBtn.style.cssText = 'padding:2px 8px;border-radius:4px;border:1px solid rgba(255,255,255,0.18);background:#30363d;color:#e6edf3;font-size:11px;cursor:pointer;';
+		closeBtn.addEventListener('click', closeTarouModal);
+
+		bar.appendChild(titleSpan);
+		bar.appendChild(closeBtn);
+
+		const frame = document.createElement('iframe');
+		frame.src = popupUrl;
+		frame.style.cssText = 'flex:1;width:100%;border:0;background:#141414;';
+
+		box.appendChild(bar);
+		box.appendChild(frame);
+		wrap.appendChild(box);
+		wrap.addEventListener('click', (ev) => {
+			if (ev.target === wrap) closeTarouModal();
+		});
+		document.body.appendChild(wrap);
+	}
+
+	window.addEventListener('message', (ev) => {
+		const msg = ev.data;
+		if (!msg || typeof msg !== 'object' || !msg.__tarouAction) return;
+		if (msg.__tarouAction === 'navigateGbf' && typeof msg.url === 'string') {
+			const u = msg.url.trim();
+			if (!u) return;
+			if (u.startsWith('/#')) {
+				location.href = 'https://game.granbluefantasy.jp' + u;
+			} else if (u.startsWith('#')) {
+				location.href = 'https://game.granbluefantasy.jp/' + u;
+			} else if (u.includes('granbluefantasy.jp')) {
+				location.href = u;
+			}
+		} else if (msg.__tarouAction === 'openPopup' && typeof msg.url === 'string') {
+			openTarouPopupModal(msg.url, msg.width, msg.height);
+		}
+	});
+
+	// 6. 侧边栏开关（自动向右扩展/收起 WebView2 窗口，支持【工具】与【太郎】双面板无缝切换）
+	let drawerModeSync = null;
+	function setDrawerMode(mode) {
+		drawerMode = mode === 'tarou' ? 'tarou' : 'tool';
+		try { sessionStorage.setItem(DRAWER_MODE_KEY, drawerMode); } catch (_) {}
+		if (typeof drawerModeSync === 'function') drawerModeSync(drawerMode);
+		syncToolEntryButton();
+	}
+
 	async function toggleDrawer(forceState) {
 		const target = typeof forceState === 'boolean' ? forceState : !drawerOpen;
 		if (typeof window.__gbfDrawerSet === 'function') {
@@ -429,26 +605,56 @@ const gbfInitJS = `(() => {
 		if (typeof drawerUISync === 'function') drawerUISync(drawerOpen);
 	}
 
+	async function toggleDrawerByMode(mode) {
+		if (drawerOpen) {
+			if (drawerMode === mode) {
+				await toggleDrawer(false);
+			} else {
+				setDrawerMode(mode);
+			}
+		} else {
+			setDrawerMode(mode);
+			await toggleDrawer(true);
+		}
+	}
+
 	function syncToolEntryButton(isRunning) {
 		if (!document.body) return;
 		const nav = document.getElementById('cnt-submenu-navi-vertical');
 		const fallback = document.getElementById(FALLBACK_BTN_ID);
+		const tarouFb = document.getElementById(TAROU_FALLBACK_BTN_ID);
 		const navRect = nav ? nav.getBoundingClientRect() : null;
 		const hasVisibleNav = !!(navRect && navRect.width > 4 && navRect.height > 4);
 		const scaledPanelW = getScaledPanelWidth();
 
 		if (hasVisibleNav) {
 			if (fallback) fallback.remove();
+			if (tarouFb) tarouFb.remove();
+
+			let tarouBtn = document.getElementById(TAROU_BTN_ID);
+			if (!tarouBtn) {
+				tarouBtn = document.createElement('div');
+				tarouBtn.id = TAROU_BTN_ID;
+				tarouBtn.title = '展开 / 收起太郎助手（本地游客统计）';
+				tarouBtn.innerHTML = '<span>太郎</span><span class="sub">统计</span>';
+				tarouBtn.addEventListener('click', (e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					toggleDrawerByMode('tarou');
+				});
+				document.body.appendChild(tarouBtn);
+			}
+
 			let btn = document.getElementById(TOOL_BTN_ID);
 			if (!btn) {
 				btn = document.createElement('div');
 				btn.id = TOOL_BTN_ID;
-				btn.title = '展开 / 收起右侧工具栏';
+				btn.title = '展开 / 收起右侧自动化工具栏';
 				btn.innerHTML = '<span>工具</span><span class="dot"></span>';
 				btn.addEventListener('click', (e) => {
 					e.preventDefault();
 					e.stopPropagation();
-					toggleDrawer();
+					toggleDrawerByMode('tool');
 				});
 				document.body.appendChild(btn);
 			}
@@ -458,8 +664,13 @@ const gbfInitJS = `(() => {
 			let visualLeft = navRect.left + (navRect.width - visualBtnW) / 2;
 			if (visualLeft > maxVisualLeft) visualLeft = Math.max(4, maxVisualLeft);
 			if (visualLeft < 4) visualLeft = 4;
-			btn.style.left = Math.round(visualLeft / currentZoom) + 'px';
-			btn.classList.toggle('open', drawerOpen);
+			const leftPx = Math.round(visualLeft / currentZoom) + 'px';
+
+			tarouBtn.style.left = leftPx;
+			tarouBtn.classList.toggle('open', drawerOpen && drawerMode === 'tarou');
+
+			btn.style.left = leftPx;
+			btn.classList.toggle('open', drawerOpen && drawerMode === 'tool');
 			if (typeof isRunning === 'boolean') {
 				btn.classList.toggle('running', isRunning);
 			}
@@ -467,6 +678,20 @@ const gbfInitJS = `(() => {
 		} else {
 			const oldBtn = document.getElementById(TOOL_BTN_ID);
 			if (oldBtn) oldBtn.remove();
+			const oldTarou = document.getElementById(TAROU_BTN_ID);
+			if (oldTarou) oldTarou.remove();
+
+			if (!tarouFb) {
+				const tfb = document.createElement('div');
+				tfb.id = TAROU_FALLBACK_BTN_ID;
+				tfb.textContent = '【太郎】';
+				tfb.addEventListener('click', (e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					toggleDrawerByMode('tarou');
+				});
+				document.body.appendChild(tfb);
+			}
 			if (!fallback) {
 				const fb = document.createElement('div');
 				fb.id = FALLBACK_BTN_ID;
@@ -474,12 +699,15 @@ const gbfInitJS = `(() => {
 				fb.addEventListener('click', (e) => {
 					e.preventDefault();
 					e.stopPropagation();
-					toggleDrawer();
+					toggleDrawerByMode('tool');
 				});
 				document.body.appendChild(fb);
 			}
+			const rightPx = Math.round((drawerOpen ? (scaledPanelW + 8) : 8) / currentZoom) + 'px';
 			const fbNow = document.getElementById(FALLBACK_BTN_ID);
-			if (fbNow) fbNow.style.right = Math.round((drawerOpen ? (scaledPanelW + 8) : 8) / currentZoom) + 'px';
+			if (fbNow) fbNow.style.right = rightPx;
+			const tfbNow = document.getElementById(TAROU_FALLBACK_BTN_ID);
+			if (tfbNow) tfbNow.style.right = rightPx;
 		}
 	}
 
@@ -1111,7 +1339,7 @@ const gbfInitJS = `(() => {
 					margin: 0;
 				}
 			</style>
-			<div class="panel">
+			<div class="panel" id="panel-tool">
 				<!-- 视图 1：工具主页 -->
 				<div class="view active" id="view-home">
 					<div class="header">
@@ -1205,7 +1433,7 @@ const gbfInitJS = `(() => {
 						<div class="card">
 							<div class="card-title"><span>调试录制（Debug）</span></div>
 							<button class="btn btn-debug-off" id="btn-debug">Debug 录制：关</button>
-							<div class="hint" id="debug-status">开启后自动记录页面HTML、点击与业务抓包（每5分钟分目录）</div>
+							<div class="hint" id="debug-status">启动自发/救援时自动开启；记录页面、点击、抓包、脚本状态与失败现场快照</div>
 						</div>
 					</div>
 				</div>
@@ -1394,7 +1622,24 @@ const gbfInitJS = `(() => {
 					</div>
 				</div>
 			</div>
+
+			<div class="panel" id="panel-tarou" style="display:none">
+				<div class="header" style="padding:6px 10px">
+					<span class="title" style="color:#ffd88a">太郎 · 游客本地统计</span>
+					<div style="display:flex;gap:5px;align-items:center">
+						<button class="btn btn-sm" id="btn-tarou-reload" title="刷新太郎面板">刷新</button>
+						<button class="btn btn-sm" id="btn-tarou-collapse">收起 ◀</button>
+					</div>
+				</div>
+				<iframe id="tarou-side-frame" style="flex:1;width:100%;height:100%;border:0;background:#141414;"></iframe>
+			</div>
 		` + "`" + `;
+
+		const panelTool = shadow.getElementById('panel-tool');
+		const panelTarou = shadow.getElementById('panel-tarou');
+		const tarouSideFrame = shadow.getElementById('tarou-side-frame');
+		const btnTarouReload = shadow.getElementById('btn-tarou-reload');
+		const btnTarouCollapse = shadow.getElementById('btn-tarou-collapse');
 
 		const viewHome = shadow.getElementById('view-home');
 		const viewPlan = shadow.getElementById('view-plan');
@@ -1428,9 +1673,66 @@ const gbfInitJS = `(() => {
 		const bRange = shadow.getElementById('b-range');
 		const bInput = shadow.getElementById('b-input');
 
+		function ensureTarouFramesLoaded() {
+			if (!tarouEndpoints) return;
+			// Always run the hidden background parser iframe so GBF data is recorded even while sidebar is closed.
+			if (document.body && !document.getElementById(TAROU_BG_FRAME_ID) && tarouEndpoints.bgUrl) {
+				const bgFrame = document.createElement('iframe');
+				bgFrame.id = TAROU_BG_FRAME_ID;
+				bgFrame.src = tarouEndpoints.bgUrl;
+				bgFrame.style.cssText = 'position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none;left:-9999px;top:-9999px;';
+				document.body.appendChild(bgFrame);
+			}
+			// Lazy-load the visible Tarou sidePanel iframe on first switch (or immediately once ready).
+			if (tarouSideFrame && !tarouSideFrame.getAttribute('src') && tarouEndpoints.sidePanelUrl) {
+				tarouSideFrame.src = tarouEndpoints.sidePanelUrl;
+			}
+		}
+
+		function syncGbfUrlToTarou() {
+			try {
+				if (tarouSideFrame && tarouSideFrame.contentWindow) {
+					tarouSideFrame.contentWindow.postMessage({ __gbfCurrentUrl: location.href }, '*');
+				}
+				const bgF = document.getElementById(TAROU_BG_FRAME_ID);
+				if (bgF && bgF.contentWindow) {
+					bgF.contentWindow.postMessage({ __gbfCurrentUrl: location.href }, '*');
+				}
+			} catch (_) {}
+		}
+		window.addEventListener('hashchange', syncGbfUrlToTarou);
+
+		drawerModeSync = (m) => {
+			const isTarou = m === 'tarou';
+			panelTool.style.display = isTarou ? 'none' : 'flex';
+			panelTarou.style.display = isTarou ? 'flex' : 'none';
+			if (isTarou) {
+				ensureTarouFramesLoaded();
+				syncGbfUrlToTarou();
+			}
+		};
+		drawerModeSync(drawerMode);
+
+		btnTarouCollapse.addEventListener('click', () => toggleDrawer(false));
+		btnTarouReload.addEventListener('click', () => {
+			if (tarouEndpoints && tarouEndpoints.sidePanelUrl) {
+				tarouSideFrame.src = tarouEndpoints.sidePanelUrl;
+			}
+		});
+
+		if (typeof window.__gbfTarouInfo === 'function') {
+			window.__gbfTarouInfo().then((raw) => {
+				if (!raw) return;
+				tarouEndpoints = JSON.parse(raw);
+				ensureTarouFramesLoaded();
+				setTimeout(syncGbfUrlToTarou, 600);
+			}).catch(() => {});
+		}
+
 		drawerUISync = (open) => {
 			drawerOpen = !!open;
 			host.style.display = drawerOpen ? 'block' : 'none';
+			drawerModeSync(drawerMode);
 			syncBookmarkLayout();
 			applyVisualCSS();
 			syncToolEntryButton();
@@ -1462,7 +1764,7 @@ const gbfInitJS = `(() => {
 				if (st && st.sessionDir && st.eventCount > 0) {
 					debugStatus.textContent = '已停止 (' + st.eventCount + '条)：' + st.sessionDir;
 				} else {
-					debugStatus.textContent = '开启后自动记录页面HTML、点击与业务抓包（每5分钟分目录）';
+					debugStatus.textContent = '启动自发/救援时自动开启；记录页面、点击、抓包、脚本状态与失败现场快照';
 				}
 			}
 			syncToolEntryButton();
@@ -1539,6 +1841,7 @@ const gbfInitJS = `(() => {
 		btnBmBack.addEventListener('click', () => showSidebarView('home'));
 
 		window.__gbfOpenBookmarkManager = () => {
+			setDrawerMode('tool');
 			loadBookmarks();
 			showSidebarView('bm');
 			if (!drawerOpen) toggleDrawer(true);
@@ -2174,11 +2477,25 @@ const gbfInitJS = `(() => {
 			}
 		}
 
+		function pollDebugStatus() {
+			if (typeof window.__gbfDebugStatus !== 'function') return;
+			window.__gbfDebugStatus().then((raw) => {
+				if (!raw) return;
+				const st = JSON.parse(raw);
+				const wasActive = debugActive;
+				debugUISync(st);
+				if (!wasActive && st.active) {
+					sendPageSnapshot('debug_auto_start');
+				}
+			}).catch(() => {});
+		}
+
 		function pollPlanStatus() {
 			if (typeof window.__gbfPlanStatus !== 'function') return;
 			window.__gbfPlanStatus().then((raw) => {
 				if (raw) renderLiveStatus(JSON.parse(raw));
 			}).catch(() => {});
+			pollDebugStatus();
 		}
 
 		btnRun.addEventListener('click', async () => {
@@ -2186,6 +2503,7 @@ const gbfInitJS = `(() => {
 			try {
 				const raw = await window.__gbfPlanToggle();
 				if (raw) renderLiveStatus(JSON.parse(raw));
+				pollDebugStatus();
 			} catch (_) {}
 		});
 
@@ -2194,6 +2512,7 @@ const gbfInitJS = `(() => {
 			try {
 				const raw = await window.__gbfAssistToggle();
 				if (raw) renderLiveStatus(JSON.parse(raw));
+				pollDebugStatus();
 			} catch (_) {}
 		});
 
@@ -2626,6 +2945,29 @@ func (h *Host) installDebugToolbar() error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("bind __gbfDebugClick: %w", err)
+	}
+
+	if err := h.wv.Bind("__gbfTarouInfo", func() (string, error) {
+		if h.tarou == nil {
+			return "{}", nil
+		}
+		raw, err := json.Marshal(map[string]string{
+			"baseUrl":      h.tarou.BaseURL(),
+			"sidePanelUrl": h.tarou.SidePanelURL(),
+			"bgUrl":        h.tarou.BackgroundURL(),
+		})
+		return string(raw), err
+	}); err != nil {
+		return fmt.Errorf("bind __gbfTarouInfo: %w", err)
+	}
+
+	if err := h.wv.Bind("__gbfTarouAjax", func(payloadJSON string) error {
+		if h.tarou != nil {
+			h.tarou.PushAjax(payloadJSON)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("bind __gbfTarouAjax: %w", err)
 	}
 
 	h.wv.Init(gbfInitJS)

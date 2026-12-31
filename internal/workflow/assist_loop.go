@@ -110,14 +110,29 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 	var attackSentCount atomic.Int64
 	lastBattleNetUnix.Store(time.Now().UnixNano())
 
+	currentURL := ""
 	lastURL := ""
 	lastCountedResultURL := ""
+	lastBattleSig := ""
+	lastLoggedTurn := ""
+	lastHeartbeatLogAt := time.Time{}
+	consecutiveReadErrors := 0
 	urlEnteredAt := time.Now()
 
-	report := func(step string) {
-		r.Logger.Println(step)
-		if onProgress != nil {
-			onProgress(succeeded, failed, cfg.TargetCount, step)
+	assistPhaseForURL := func(u string) string {
+		switch {
+		case strings.Contains(u, "#quest/assist/unclaimed"):
+			return "unclaimed"
+		case strings.Contains(u, "#quest/assist"):
+			return "assist_list"
+		case strings.Contains(u, "#quest/supporter_raid/"):
+			return "supporter_raid"
+		case strings.Contains(u, "#raid"):
+			return "raid"
+		case strings.Contains(u, "#result"):
+			return "result"
+		default:
+			return "nav"
 		}
 	}
 
@@ -125,17 +140,43 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 		return succeeded + failed
 	}
 
+	currentRound := func() int {
+		rnd := totalDone() + 1
+		if rnd > cfg.TargetCount {
+			rnd = cfg.TargetCount
+		}
+		return rnd
+	}
+
+	report := func(step string) {
+		r.Logger.Println(step)
+		if onProgress != nil {
+			onProgress(succeeded, failed, cfg.TargetCount, step)
+		}
+		r.LogStep(browser.ScriptStepEvent{
+			Mode:      "assist",
+			Task:      "自动救援",
+			Round:     currentRound(),
+			Target:    cfg.TargetCount,
+			Succeeded: succeeded,
+			Failed:    failed,
+			Phase:     assistPhaseForURL(currentURL),
+			URL:       currentURL,
+			Message:   step,
+		})
+	}
+
 	// Acquire CDP Network events to read assist_list JSON, track battle turns, and maintain battle heartbeat.
 	netCtx, netCancel := context.WithTimeout(ctx, 3*time.Second)
 	netAcquired := r.CDP.AcquireNetwork(netCtx) == nil
 	netCancel()
-	if netAcquired {
-		defer func() {
+	defer func() {
+		if netAcquired {
 			relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = r.CDP.ReleaseNetwork(relCtx)
 			relCancel()
-		}()
-	}
+		}
+	}()
 
 	unsubNet := r.CDP.OnEvent(func(ev browser.CDPEvent) {
 		switch ev.Method {
@@ -177,6 +218,9 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 					lastBattleNetUnix.Store(time.Now().UnixNano())
 				}
 			}
+
+		case "Network.webSocketFrameReceived", "Network.webSocketFrameSent":
+			lastBattleNetUnix.Store(time.Now().UnixNano())
 
 		case "Network.loadingFinished":
 			var p struct {
@@ -365,11 +409,35 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			return QuestLoopResult{Succeeded: succeeded, Failed: failed, Target: cfg.TargetCount}, nil
 		}
 
-		currentURL, err := r.CDP.CurrentURL(ctx)
+		readURL, err := r.CDP.CurrentURL(ctx)
 		if err != nil {
+			consecutiveReadErrors++
+			if consecutiveReadErrors == 1 {
+				report(fmt.Sprintf("[诊断] 读取页面状态失败: %v", err))
+			}
+			if consecutiveReadErrors >= 8 {
+				r.RecordFailure(ctx, browser.FailureReport{
+					Kind:        "round_fail",
+					Mode:        "assist",
+					Task:        "自动救援",
+					Round:       currentRound(),
+					Target:      cfg.TargetCount,
+					Phase:       assistPhaseForURL(currentURL),
+					Reason:      "连续读取页面状态失败",
+					URL:         currentURL,
+					StuckForMs:  time.Since(urlEnteredAt).Milliseconds(),
+					NetAcquired: netAcquired,
+					CDPError:    err.Error(),
+				})
+				consecutiveReadErrors = 0
+				failed++
+				report(fmt.Sprintf("[失败] 连续读取页面状态失败: %v", err))
+			}
 			_ = r.SleepJitter(ctx, 1000*time.Millisecond, 300*time.Millisecond)
 			continue
 		}
+		currentURL = readURL
+		consecutiveReadErrors = 0
 
 		if currentURL != lastURL {
 			lastURL = currentURL
@@ -378,6 +446,18 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 		stuckFor := time.Since(urlEnteredAt)
 
 		if err := r.CheckSafety(ctx, currentURL); err != nil {
+			r.RecordFailure(ctx, browser.FailureReport{
+				Kind:        "safety_pause",
+				Mode:        "assist",
+				Task:        "自动救援",
+				Round:       currentRound(),
+				Target:      cfg.TargetCount,
+				Phase:       assistPhaseForURL(currentURL),
+				Reason:      err.Error(),
+				URL:         currentURL,
+				StuckForMs:  stuckFor.Milliseconds(),
+				NetAcquired: netAcquired,
+			})
 			report("安全暂停: " + err.Error())
 			return QuestLoopResult{Succeeded: succeeded, Failed: failed, Target: cfg.TargetCount}, err
 		}
@@ -532,6 +612,18 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			}
 
 			if stuckFor >= 25*time.Second {
+				r.RecordFailure(ctx, browser.FailureReport{
+					Kind:        "round_fail",
+					Mode:        "assist",
+					Task:        "自动救援",
+					Round:       currentRound(),
+					Target:      cfg.TargetCount,
+					Phase:       "supporter_raid",
+					Reason:      fmt.Sprintf("救援选召页面停留超时 (%ds, raidID=%s)", int(stuckFor.Seconds()), currentRaidID),
+					URL:         currentURL,
+					StuckForMs:  stuckFor.Milliseconds(),
+					NetAcquired: netAcquired,
+				})
 				addBlacklist(currentRaidID)
 				report("[救援选召] 页面停留超时，返回救援列表重试")
 				_ = r.CDP.Navigate(ctx, assistURL)
@@ -559,6 +651,13 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			}
 
 		case strings.Contains(currentURL, "#raid"):
+			if !netAcquired {
+				rCtx, rCancel := context.WithTimeout(ctx, 3*time.Second)
+				if r.CDP.AcquireNetwork(rCtx) == nil {
+					netAcquired = true
+				}
+				rCancel()
+			}
 			if !inRaid {
 				inRaid = true
 				raidEnteredAt = time.Now()
@@ -566,8 +665,32 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 				wanpanAttacked = false
 				attackSentCount.Store(0)
 				turnsSent = 0
+				lastBattleSig = ""
+				lastLoggedTurn = ""
+				lastHeartbeatLogAt = time.Time{}
 				lastBattleNetUnix.Store(time.Now().UnixNano())
 				report(fmt.Sprintf("[救援战斗] 第 %d/%d 轮进本 (%s)", totalDone()+1, cfg.TargetCount, cfg.BattleMode))
+			}
+
+			if sig := readBattleProgressSignature(ctx, r.CDP); sig != "" && sig != lastBattleSig {
+				lastBattleSig = sig
+				lastBattleNetUnix.Store(time.Now().UnixNano())
+				turnPart := strings.SplitN(sig, "|", 2)[0]
+				if turnPart != lastLoggedTurn || time.Since(lastHeartbeatLogAt) >= 15*time.Second {
+					lastLoggedTurn = turnPart
+					lastHeartbeatLogAt = time.Now()
+					r.LogStep(browser.ScriptStepEvent{
+						Mode:      "assist",
+						Task:      "自动救援",
+						Round:     currentRound(),
+						Target:    cfg.TargetCount,
+						Succeeded: succeeded,
+						Failed:    failed,
+						Phase:     "heartbeat",
+						URL:       currentURL,
+						Message:   fmt.Sprintf("救援战斗心跳: turn=%s sig=%s", turnPart, sig),
+					})
+				}
 			}
 
 			// Check party wipe in finish/turn_exit modes.
@@ -580,12 +703,27 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 				continue
 			}
 
-			// Battle network heartbeat stall check (60s with zero raid packets).
+			// Battle network + JS state heartbeat stall check (120s with zero progress).
 			lastNet := time.Unix(0, lastBattleNetUnix.Load())
 			if lastNet.Before(urlEnteredAt) {
 				lastNet = urlEnteredAt
 			}
-			if time.Since(lastNet) >= 60*time.Second {
+			if time.Since(lastNet) >= 120*time.Second {
+				r.RecordFailure(ctx, browser.FailureReport{
+					Kind:          "round_fail",
+					Mode:          "assist",
+					Task:          "自动救援",
+					Round:         currentRound(),
+					Target:        cfg.TargetCount,
+					Phase:         "raid",
+					Reason:        fmt.Sprintf("救援战斗超时 (%ds 无进度)", int(time.Since(lastNet).Seconds())),
+					URL:           currentURL,
+					StuckForMs:    stuckFor.Milliseconds(),
+					RaidElapsedMs: time.Since(raidEnteredAt).Milliseconds(),
+					BattleIdleMs:  time.Since(lastNet).Milliseconds(),
+					NetAcquired:   netAcquired,
+					LastBattleSig: lastBattleSig,
+				})
 				inRaid = false
 				failed++
 				report(fmt.Sprintf("[失败] 第 %d/%d 轮战斗网络超时，返回救援列表", totalDone(), cfg.TargetCount))

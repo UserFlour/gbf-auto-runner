@@ -1,0 +1,2 @@
+import{u as e}from"./install-B1clvDjm.js";import{S as t,b as n,c as r,f as i,l as a,o,p as s,u as c}from"./dist-C_DDsWyT.js";var l=e([String,Object,Function]),u={Close:c},d={Close:c,SuccessFilled:n,InfoFilled:i,WarningFilled:t,CircleCloseFilled:a},f={primary:i,success:n,warning:t,error:a,info:i},p={validating:s,success:o,error:r};export{l as a,p as i,d as n,f as r,u as t};
+//# sourceMappingURL=icon-Md44ZPHi.js.map

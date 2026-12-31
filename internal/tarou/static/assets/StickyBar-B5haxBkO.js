@@ -1,0 +1,2 @@
+import{H as e,d as t,m as n,z as r}from"./runtime-core.esm-bundler-BBAuYXku.js";import{t as i}from"./_plugin-vue_export-helper-BDNMzG2s.js";var a={},o={sticky:``,"inset-x-0":``,"top-0":``,"z-999":``,"bg-neutral-9":``,"pb-10px":``},s={rounded:``,"bg-neutral-8":``,"p-2":``};function c(i,a){return r(),n(`div`,o,[t(`div`,s,[e(i.$slots,`default`)])])}var l=i(a,[[`render`,c]]);export{l as t};
+//# sourceMappingURL=StickyBar-B5haxBkO.js.map

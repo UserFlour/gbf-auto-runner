@@ -99,8 +99,8 @@ const bookmarkDockInitJS = `(() => {
 		const margin = Math.max(0, Math.min(m.w, cfg.margin | 0));
 		const peekOffset = isFull ? 0 : (m.w - margin);
 
-		// Reserve space below for the bottom-right【工具】button so bookmarks never cover it.
-		const bottomReserve = Math.round(64 / z);
+		// Reserve space below for the bottom-right【太郎】and【工具】buttons so bookmarks never cover them.
+		const bottomReserve = Math.round(114 / z);
 		dockHost.style.zoom = String(z);
 		dockHost.style.top = '0px';
 		dockHost.style.bottom = bottomReserve + 'px';

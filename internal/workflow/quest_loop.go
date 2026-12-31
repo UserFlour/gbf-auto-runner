@@ -71,6 +71,7 @@ func DefaultQuestLoopSelectors() QuestLoopSelectors {
 
 // QuestLoopConfig configures the single-quest loop workflow with per-state stall detection.
 type QuestLoopConfig struct {
+	TaskName         string
 	QuestURL         string
 	MaxRuns          int
 	PollInterval     time.Duration
@@ -88,7 +89,7 @@ func DefaultQuestLoopConfig() QuestLoopConfig {
 		MaxRuns:          3,
 		PollInterval:     1000 * time.Millisecond,
 		SupporterTimeout: 25 * time.Second,
-		RaidIdleTimeout:  60 * time.Second,
+		RaidIdleTimeout:  120 * time.Second,
 		ResultTimeout:    30 * time.Second,
 		NavTimeout:       25 * time.Second,
 		Selectors:        DefaultQuestLoopSelectors(),
@@ -117,7 +118,7 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 		cfg.SupporterTimeout = 25 * time.Second
 	}
 	if cfg.RaidIdleTimeout <= 0 {
-		cfg.RaidIdleTimeout = 60 * time.Second
+		cfg.RaidIdleTimeout = 120 * time.Second
 	}
 	if cfg.ResultTimeout <= 0 {
 		cfg.ResultTimeout = 30 * time.Second
@@ -140,13 +141,13 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 	netCtx, netCancel := context.WithTimeout(ctx, 3*time.Second)
 	netAcquired := r.CDP.AcquireNetwork(netCtx) == nil
 	netCancel()
-	if netAcquired {
-		defer func() {
+	defer func() {
+		if netAcquired {
 			relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = r.CDP.ReleaseNetwork(relCtx)
 			relCancel()
-		}()
-	}
+		}
+	}()
 
 	unsubNet := r.CDP.OnEvent(func(ev browser.CDPEvent) {
 		var u string
@@ -172,6 +173,9 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 				u = p.Response.URL
 				status = p.Response.Status
 			}
+		case "Network.webSocketFrameReceived", "Network.webSocketFrameSent":
+			lastBattleNetUnix.Store(time.Now().UnixNano())
+			return
 		default:
 			return
 		}
@@ -227,16 +231,38 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 	lastAutoClickAt := time.Time{}
 	lastQuestURL := cfg.QuestURL
 	lastCountedResultURL := ""
+	lastBattleSig := ""
+	lastLoggedTurn := ""
+	lastHeartbeatLogAt := time.Time{}
 
 	// Per-state stall tracking.
+	currentURL := ""
 	lastURL := ""
 	urlEnteredAt := time.Now()
 	consecutiveReadErrors := 0
+	lastCDPErr := ""
 
-	report := func(step string) {
-		r.Logger.Println(step)
-		if cfg.OnProgress != nil {
-			cfg.OnProgress(succeededRuns, failedRuns, cfg.MaxRuns, step)
+	taskLabel := strings.TrimSpace(cfg.TaskName)
+	if taskLabel == "" {
+		taskLabel = "自发副本"
+	}
+
+	isSupporterURL := func(u string) bool {
+		return strings.Contains(u, "#quest/supporter/") ||
+			(strings.Contains(u, "#event/sequenceraid") && strings.Contains(u, "/supporter")) ||
+			strings.Contains(u, "#replicard/supporter/")
+	}
+
+	phaseForURL := func(u string) string {
+		switch {
+		case isSupporterURL(u):
+			return "supporter"
+		case strings.Contains(u, "#raid"):
+			return "raid"
+		case strings.Contains(u, "#result"):
+			return "result"
+		default:
+			return "nav"
 		}
 	}
 
@@ -244,9 +270,68 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 		return succeededRuns + failedRuns
 	}
 
+	currentRound := func() int {
+		rnd := totalFinished() + 1
+		if rnd > cfg.MaxRuns {
+			rnd = cfg.MaxRuns
+		}
+		return rnd
+	}
+
+	report := func(step string) {
+		r.Logger.Println(step)
+		if cfg.OnProgress != nil {
+			cfg.OnProgress(succeededRuns, failedRuns, cfg.MaxRuns, step)
+		}
+		r.LogStep(browser.ScriptStepEvent{
+			Mode:      "self",
+			Task:      taskLabel,
+			Round:     currentRound(),
+			Target:    cfg.MaxRuns,
+			Succeeded: succeededRuns,
+			Failed:    failedRuns,
+			Phase:     phaseForURL(currentURL),
+			URL:       currentURL,
+			Message:   step,
+		})
+	}
+
+	buildFailureReport := func(kind, reason string) browser.FailureReport {
+		var raidElapsedMs, battleIdleMs int64
+		if inRaid && !raidEnteredAt.IsZero() {
+			raidElapsedMs = time.Since(raidEnteredAt).Milliseconds()
+			lastNet := time.Unix(0, lastBattleNetUnix.Load())
+			if lastNet.Before(urlEnteredAt) {
+				lastNet = urlEnteredAt
+			}
+			battleIdleMs = time.Since(lastNet).Milliseconds()
+		}
+		return browser.FailureReport{
+			Kind:             kind,
+			Mode:             "self",
+			Task:             taskLabel,
+			Round:            currentRound(),
+			Target:           cfg.MaxRuns,
+			Phase:            phaseForURL(currentURL),
+			Reason:           reason,
+			URL:              currentURL,
+			StuckForMs:       time.Since(urlEnteredAt).Milliseconds(),
+			RaidElapsedMs:    raidElapsedMs,
+			BattleIdleMs:     battleIdleMs,
+			WaitingAfterWipe: waitingAfterWipe,
+			NetAcquired:      netAcquired,
+			LastBattleSig:    lastBattleSig,
+			CDPError:         lastCDPErr,
+		}
+	}
+
 	markRoundFailedAndRecover := func(reason string) bool {
+		// Capture forensic DOM + battleState + screenshot BEFORE incrementing/navigating away!
+		r.RecordFailure(ctx, buildFailureReport("round_fail", reason))
+
 		failedRuns++
 		inRaid = false
+		waitingAfterWipe = false
 		lastAutoClickAt = time.Time{}
 		report(fmt.Sprintf("[失败] 第 %d/%d 轮卡住跳过 (%s)", totalFinished(), cfg.MaxRuns, reason))
 
@@ -273,12 +358,6 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 	}
 
 	report("任务启动，准备进入副本")
-
-	isSupporterURL := func(u string) bool {
-		return strings.Contains(u, "#quest/supporter/") ||
-			(strings.Contains(u, "#event/sequenceraid") && strings.Contains(u, "/supporter")) ||
-			strings.Contains(u, "#replicard/supporter/")
-	}
 
 	isBattleAutoOrAttacking := func() bool {
 		v, err := r.CDP.Eval(ctx, `(() => {
@@ -329,8 +408,9 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 			return QuestLoopResult{Succeeded: succeededRuns, Failed: failedRuns, Target: cfg.MaxRuns}, ctx.Err()
 		}
 
-		currentURL, err := r.CDP.CurrentURL(ctx)
+		readURL, err := r.CDP.CurrentURL(ctx)
 		if err != nil {
+			lastCDPErr = err.Error()
 			consecutiveReadErrors++
 			if consecutiveReadErrors == 1 {
 				report(fmt.Sprintf("[诊断] 读取页面状态失败 (port): %v", err))
@@ -347,6 +427,8 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 			}
 			continue
 		}
+		currentURL = readURL
+		lastCDPErr = ""
 		consecutiveReadErrors = 0
 
 		// Track time spent on the exact same URL (wave changes in #raid/<id> reset this timer!).
@@ -358,6 +440,7 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 
 		// Always stop immediately if a verification/CAPTCHA screen appears.
 		if err := r.CheckSafety(ctx, currentURL); err != nil {
+			r.RecordFailure(ctx, buildFailureReport("safety_pause", err.Error()))
 			report("安全暂停: " + err.Error())
 			return QuestLoopResult{Succeeded: succeededRuns, Failed: failedRuns, Target: cfg.MaxRuns}, err
 		}
@@ -380,6 +463,8 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 		// Circuit-breaker: if create_quest returned 4xx/5xx or game error page/modal appeared,
 		// stop retrying this quest (e.g. daily host limit reached) and move on to the next queued task.
 		if createQuestFailed.Load() || forcePopup == "error" {
+			cbReason := fmt.Sprintf("开本失败/错误弹窗熔断 (createQuestFailed=%v, forcePopup=%s)", createQuestFailed.Load(), forcePopup)
+			r.RecordFailure(ctx, buildFailureReport("circuit_breaker", cbReason))
 			report("[保护熔断] 检测到开本失败/错误弹窗（可能今日自发次数已满或素材不足），跳过本任务剩余轮次")
 			return QuestLoopResult{Succeeded: succeededRuns, Failed: failedRuns, Target: cfg.MaxRuns, StopReason: "已达上限"}, nil
 		}
@@ -410,13 +495,45 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 			}
 
 		case strings.Contains(currentURL, "#raid"):
+			if !netAcquired {
+				rCtx, rCancel := context.WithTimeout(ctx, 3*time.Second)
+				if r.CDP.AcquireNetwork(rCtx) == nil {
+					netAcquired = true
+				}
+				rCancel()
+			}
 			if !inRaid {
 				inRaid = true
 				waitingAfterWipe = false
 				raidEnteredAt = time.Now()
 				lastAutoClickAt = time.Time{}
+				lastBattleSig = ""
+				lastLoggedTurn = ""
+				lastHeartbeatLogAt = time.Time{}
 				lastBattleNetUnix.Store(time.Now().UnixNano())
 				report(fmt.Sprintf("[战斗中] 第 %d/%d 轮进入战斗", totalFinished()+1, cfg.MaxRuns))
+			}
+
+			// Refresh battle heartbeat whenever live JS/DOM battle state (turn, boss HP, ally HP/charge) changes.
+			if sig := readBattleProgressSignature(ctx, r.CDP); sig != "" && sig != lastBattleSig {
+				lastBattleSig = sig
+				lastBattleNetUnix.Store(time.Now().UnixNano())
+				turnPart := strings.SplitN(sig, "|", 2)[0]
+				if turnPart != lastLoggedTurn || time.Since(lastHeartbeatLogAt) >= 15*time.Second {
+					lastLoggedTurn = turnPart
+					lastHeartbeatLogAt = time.Now()
+					r.LogStep(browser.ScriptStepEvent{
+						Mode:      "self",
+						Task:      taskLabel,
+						Round:     currentRound(),
+						Target:    cfg.MaxRuns,
+						Succeeded: succeededRuns,
+						Failed:    failedRuns,
+						Phase:     "heartbeat",
+						URL:       currentURL,
+						Message:   fmt.Sprintf("战斗状态心跳: turn=%s sig=%s", turnPart, sig),
+					})
+				}
 			}
 
 			// 1) If boss is defeated while wiped (or battle ended), click the Result button immediately.
@@ -429,11 +546,13 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 				continue
 			}
 
-			// 2) If party wiped in self-host multi-raid, dismiss wipe popups and wait patiently for teammates to finish the boss.
+			// 2) If party wiped in self-host multi-raid, dismiss wipe popups (including post-Salute OK dialog)
+			// and wait patiently for teammates to finish the boss.
 			if clicked, t, _, err := r.ClickAnySelector(ctx,
-				SelectorTarget{Selector: "div#pop .pop-cheer .btn-cheer"},
-				SelectorTarget{Selector: "div#pop .pop-limit-over .btn-close"},
-				SelectorTarget{Selector: "div#pop .pop-result-withdraw .btn-usual-close"},
+				SelectorTarget{Selector: "div#pop .pop-cheer.pop-show .btn-cheer"},
+				SelectorTarget{Selector: "div#pop .pop-cheer.pop-show .btn-usual-ok"},
+				SelectorTarget{Selector: "div#pop .pop-limit-over.pop-show .btn-close"},
+				SelectorTarget{Selector: "div#pop .pop-result-withdraw.pop-show .btn-usual-close"},
 				SelectorTarget{Selector: "div.cnt-raid .prt-tips .txt-body"},
 			); err == nil && clicked {
 				if !waitingAfterWipe {
@@ -584,6 +703,46 @@ func isBattleNetworkURL(u string) bool {
 	return strings.Contains(u, "/rest/raid/") ||
 		strings.Contains(u, "/rest/multiraid/") ||
 		strings.Contains(u, "/raid/content/") ||
+		strings.Contains(u, "/multiraid/content/") ||
 		strings.Contains(u, "/result/content/") ||
-		strings.Contains(u, "/resultmulti/content/")
+		strings.Contains(u, "/resultmulti/content/") ||
+		strings.Contains(u, "/socket/") ||
+		strings.Contains(u, "socket.io")
+}
+
+// readBattleProgressSignature extracts a compact snapshot of live GBF battle state
+// (turn, attacking/lock flags, boss HP, party HP & charge bars) from window.stage.gGameStatus
+// and DOM HP gauges so battle progress is detected reliably even without CDP Network packets.
+func readBattleProgressSignature(ctx context.Context, cdp *browser.CDPClient) string {
+	v, err := cdp.Eval(ctx, `(() => {
+		try {
+			const parts = [];
+			const s = window.stage && window.stage.gGameStatus;
+			if (s) {
+				parts.push(s.turn || 0, s.attacking || 0, s.auto_attack || 0, s.lock || 0);
+				if (s.boss && Array.isArray(s.boss.param)) {
+					parts.push(s.boss.param.map(b => b ? (b.hp + ':' + (b.recast || '')) : '').join(','));
+				}
+				if (s.player && Array.isArray(s.player.param)) {
+					parts.push(s.player.param.map(p => p ? (p.hp + ':' + (p.recast || '')) : '').join(','));
+				}
+			}
+			const gauges = document.querySelectorAll('.prt-gauge-hp-inner');
+			if (gauges && gauges.length > 0) {
+				const gw = [];
+				for (let i = 0; i < gauges.length && i < 6; i++) {
+					gw.push(gauges[i].style.width || '');
+				}
+				parts.push(gw.join(','));
+			}
+			return parts.join('|');
+		} catch (_) {
+			return '';
+		}
+	})()`)
+	if err != nil {
+		return ""
+	}
+	sig, _ := v.(string)
+	return sig
 }

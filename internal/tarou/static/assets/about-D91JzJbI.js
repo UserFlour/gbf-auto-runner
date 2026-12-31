@@ -1,0 +1,2 @@
+var e=[{label:`太郎使用手册`,url:`https://waaatanuki.github.io/tarou-docs`},{label:`Granblue Master`,url:`https://gbf.pub`},{label:`NGA 主题帖`,url:`https://bbs.nga.cn/read.php?tid=30999435`},{label:`GitHub 项目下载仓库`,url:`https://github.com/Waaatanuki/tarou-downloads`}],t=`https://afdian.com/a/tarou`,n=`https://shop599696594.taobao.com`,r=`194260754`;export{t as i,n,r,e as t};
+//# sourceMappingURL=about-D91JzJbI.js.map

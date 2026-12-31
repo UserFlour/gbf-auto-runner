@@ -1,0 +1,2 @@
+var e=`https://prd-game-a-granbluefantasy.akamaized.net/assets`,t=[`game.granbluefantasy.jp`,`gbf.game.mbga.jp`,`steam.granbluefantasy.com`],n=3040643e3;export{t as n,n as r,e as t};
+//# sourceMappingURL=game-hrpDvDfs.js.map
