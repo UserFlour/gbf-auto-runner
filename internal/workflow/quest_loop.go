@@ -74,9 +74,11 @@ type QuestLoopConfig struct {
 	TaskName         string
 	QuestURL         string
 	MaxRuns          int
+	RequireFreshNav  bool          // When true (e.g. switching to next queued task), navigate to QuestURL before treating current #raid/#supporter as this task
 	PollInterval     time.Duration
 	SupporterTimeout time.Duration // Max time stuck on supporter screen before marking run failed
 	RaidIdleTimeout  time.Duration // Max time in battle with ZERO raid network activity before marking run failed
+	WipeWaitTimeout  time.Duration // Max time waiting for teammates AFTER party wipe before marking run failed
 	ResultTimeout    time.Duration // Max time stuck on result screen before marking run failed
 	NavTimeout       time.Duration // Max time stuck on unknown/loading page before marking run failed
 	Selectors        QuestLoopSelectors
@@ -90,6 +92,7 @@ func DefaultQuestLoopConfig() QuestLoopConfig {
 		PollInterval:     1000 * time.Millisecond,
 		SupporterTimeout: 25 * time.Second,
 		RaidIdleTimeout:  120 * time.Second,
+		WipeWaitTimeout:  15 * time.Minute,
 		ResultTimeout:    30 * time.Second,
 		NavTimeout:       25 * time.Second,
 		Selectors:        DefaultQuestLoopSelectors(),
@@ -119,6 +122,9 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 	}
 	if cfg.RaidIdleTimeout <= 0 {
 		cfg.RaidIdleTimeout = 120 * time.Second
+	}
+	if cfg.WipeWaitTimeout <= 0 {
+		cfg.WipeWaitTimeout = 15 * time.Minute
 	}
 	if cfg.ResultTimeout <= 0 {
 		cfg.ResultTimeout = 30 * time.Second
@@ -196,6 +202,7 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 	inRaid := false
 	waitingAfterWipe := false
 	raidEnteredAt := time.Time{}
+	wipedAt := time.Time{}
 	lastAutoClickAt := time.Time{}
 	lastQuestURL := cfg.QuestURL
 	lastCountedResultURL := ""
@@ -300,6 +307,7 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 		failedRuns++
 		inRaid = false
 		waitingAfterWipe = false
+		wipedAt = time.Time{}
 		lastAutoClickAt = time.Time{}
 		report(fmt.Sprintf("[失败] 第 %d/%d 轮卡住跳过 (%s)", totalFinished(), cfg.MaxRuns, reason))
 
@@ -326,6 +334,18 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 	}
 
 	report("任务启动，准备进入副本")
+
+	// When starting a subsequent queued task, always navigate away from the previous task's
+	// residual #raid / #result / #quest/supporter page before entering the state machine.
+	if cfg.RequireFreshNav && cfg.QuestURL != "" {
+		report("[导航] 切换任务，跳转至目标副本 " + cfg.QuestURL)
+		if err := r.CDP.Navigate(ctx, cfg.QuestURL); err != nil {
+			report("[导航] 跳转失败: " + err.Error())
+		}
+		_ = r.SleepJitter(ctx, 1800*time.Millisecond, 400*time.Millisecond)
+		lastURL = ""
+		urlEnteredAt = time.Now()
+	}
 
 	for {
 		if ctx.Err() != nil {
@@ -405,6 +425,7 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 
 			lastQuestURL = currentURL
 			waitingAfterWipe = false
+			wipedAt = time.Time{}
 			lastAutoClickAt = time.Time{}
 
 			if clicked, t, _, err := r.ClickAnySelector(ctx, cfg.Selectors.SupporterOK...); err == nil && clicked {
@@ -430,6 +451,7 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 			if !inRaid {
 				inRaid = true
 				waitingAfterWipe = false
+				wipedAt = time.Time{}
 				raidEnteredAt = time.Now()
 				lastAutoClickAt = time.Time{}
 				lastBattleSig = ""
@@ -482,6 +504,7 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 			); err == nil && clicked {
 				if !waitingAfterWipe {
 					waitingAfterWipe = true
+					wipedAt = time.Now()
 					report("[战斗中] 检测到团灭，关闭提示并等待路人队友收掉 Boss (" + t.Selector + ")")
 				}
 				_ = r.SleepJitter(ctx, 1000*time.Millisecond, 350*time.Millisecond)
@@ -492,14 +515,19 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 			if !waitingAfterWipe {
 				if el, err := r.CDP.FindElement(ctx, ".btn-revival", ""); err == nil && el.Found && el.Visible {
 					waitingAfterWipe = true
+					wipedAt = time.Now()
 					report("[战斗中] 检测到我方全灭，挂机等待路人队友击破 Boss")
 				}
 			}
 
-			// 3) Battle stall check: when dead waiting for teammates, exempt from 60s XHR idle timeout (allow up to 15 min).
+			// 3) Battle stall check: when dead waiting for teammates, exempt from XHR idle timeout
+			// and measure the 15-minute wait window from the moment of wipe (wipedAt), not raid entry.
 			if waitingAfterWipe {
-				if time.Since(raidEnteredAt) >= 15*time.Minute {
-					if markRoundFailedAndRecover("团灭等待队友超过 15 分钟未结束") {
+				if wipedAt.IsZero() {
+					wipedAt = time.Now()
+				}
+				if time.Since(wipedAt) >= cfg.WipeWaitTimeout {
+					if markRoundFailedAndRecover(fmt.Sprintf("团灭等待队友超过 %d 分钟未结束", int(cfg.WipeWaitTimeout.Minutes()))) {
 						return QuestLoopResult{Succeeded: succeededRuns, Failed: failedRuns, Target: cfg.MaxRuns}, nil
 					}
 					continue
@@ -541,6 +569,7 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 		case strings.Contains(currentURL, "#result"):
 			lastAutoClickAt = time.Time{}
 			waitingAfterWipe = false
+			wipedAt = time.Time{}
 			if inRaid {
 				inRaid = false
 				if currentURL != lastCountedResultURL {

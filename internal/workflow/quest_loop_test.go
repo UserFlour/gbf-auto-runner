@@ -113,3 +113,101 @@ func TestRunQuestLoopCreateQuestCircuitBreaker(t *testing.T) {
 		t.Fatalf("expected StopReason=已达上限, got %q", res.StopReason)
 	}
 }
+
+func TestRunQuestLoopWipeTimeoutMeasuredFromWipeTime(t *testing.T) {
+	var mu sync.Mutex
+	wiped := false
+
+	mock := &mockCDPDriver{
+		url: "https://game.granbluefantasy.jp/#raid_multi/99999",
+		findFn: func(selector, _ string) (browser.ElementRect, error) {
+			mu.Lock()
+			isWiped := wiped
+			mu.Unlock()
+			if isWiped && selector == ".btn-revival" {
+				return browser.ElementRect{Found: true, Visible: true, Width: 80, Height: 30}, nil
+			}
+			return browser.ElementRect{Found: false}, nil
+		},
+	}
+	r := NewRunner(mock, "", "", log.New(io.Discard, "", 0))
+
+	cfg := DefaultQuestLoopConfig()
+	cfg.TaskName = "武极"
+	cfg.MaxRuns = 1
+	cfg.PollInterval = 15 * time.Millisecond
+	cfg.WipeWaitTimeout = 180 * time.Millisecond
+	cfg.RaidIdleTimeout = 5 * time.Second
+
+	go func() {
+		// Fight longer than WipeWaitTimeout BEFORE wiping (simulates 22m fight before wipe).
+		time.Sleep(240 * time.Millisecond)
+		mu.Lock()
+		wiped = true
+		mu.Unlock()
+
+		// Boss dies 60ms after wipe (well within WipeWaitTimeout from wipe time).
+		time.Sleep(60 * time.Millisecond)
+		mock.mu.Lock()
+		mock.url = "https://game.granbluefantasy.jp/#result_multi/99999"
+		mock.mu.Unlock()
+		params, _ := json.Marshal(map[string]any{
+			"response": map[string]any{
+				"url":    "https://game.granbluefantasy.jp/resultmulti/content/index/99999",
+				"status": 200,
+			},
+		})
+		mock.emit(browser.CDPEvent{Method: "Network.responseReceived", Params: params})
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res, err := RunQuestLoop(ctx, r, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Succeeded != 1 || res.Failed != 0 {
+		t.Fatalf("expected 1 success / 0 failure when boss dies shortly after late wipe, got %+v", res)
+	}
+}
+
+func TestRunQuestLoopRequireFreshNavLeavesStaleRaid(t *testing.T) {
+	targetURL := "https://game.granbluefantasy.jp/#quest/supporter/305671/1"
+	var navCalls []string
+	var navMu sync.Mutex
+
+	mock := &mockCDPDriver{
+		url: "https://game.granbluefantasy.jp/#raid_multi/old_wuji",
+		navFn: func(u string) error {
+			navMu.Lock()
+			navCalls = append(navCalls, u)
+			navMu.Unlock()
+			return nil
+		},
+	}
+	r := NewRunner(mock, "", "", log.New(io.Discard, "", 0))
+
+	cfg := DefaultQuestLoopConfig()
+	cfg.TaskName = "魔星"
+	cfg.QuestURL = targetURL
+	cfg.MaxRuns = 1
+	cfg.RequireFreshNav = true
+	cfg.PollInterval = 15 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2600*time.Millisecond)
+	defer cancel()
+
+	go func() {
+		time.Sleep(2400 * time.Millisecond)
+		cancel()
+	}()
+
+	_, _ = RunQuestLoop(ctx, r, cfg)
+
+	navMu.Lock()
+	defer navMu.Unlock()
+	if len(navCalls) == 0 || navCalls[0] != targetURL {
+		t.Fatalf("expected first navigation to %s to leave stale raid, got %v", targetURL, navCalls)
+	}
+}

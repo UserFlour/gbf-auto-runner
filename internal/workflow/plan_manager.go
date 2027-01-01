@@ -468,6 +468,7 @@ func (m *PlanManager) executeQueue(ctx context.Context, queue []TaskConfig) {
 		loopCfg.TaskName = task.Name
 		loopCfg.QuestURL = task.QuestURL
 		loopCfg.MaxRuns = task.Count
+		loopCfg.RequireFreshNav = i > 0
 		loopCfg.OnProgress = func(succeeded, failed, target int, step string) {
 			m.mu.Lock()
 			m.status.Succeeded = succeeded
