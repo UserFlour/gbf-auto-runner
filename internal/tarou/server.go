@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gbf-auto-runner/internal/fileutil"
 )
 
 //go:embed all:static
@@ -268,7 +270,7 @@ func (s *Server) persistStorageLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.storagePath, raw, 0o644)
+	return fileutil.WriteFileAtomic(s.storagePath, raw, 0o644)
 }
 
 func (s *Server) persistDropsLocked() error {
@@ -276,7 +278,7 @@ func (s *Server) persistDropsLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.dropsPath, raw, 0o644)
+	return fileutil.WriteFileAtomicWithBackup(s.dropsPath, raw, 0o644, ".bak")
 }
 
 func (s *Server) persistBuildsLocked() error {
@@ -284,7 +286,7 @@ func (s *Server) persistBuildsLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.buildsPath, raw, 0o644)
+	return fileutil.WriteFileAtomic(s.buildsPath, raw, 0o644)
 }
 
 func (s *Server) handleShimJS(w http.ResponseWriter, _ *http.Request) {
@@ -722,7 +724,7 @@ func (s *Server) upsertBuild(in StoredBuild) string {
 	return in.Key
 }
 
-func (s *Server) queryBuilds(questID string, onlySolo, onlyNoReload bool, _ []int) []map[string]any {
+func (s *Server) queryBuilds(questID string, onlySolo, onlyNoReload bool, npcFilter []int) []map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -752,6 +754,9 @@ func (s *Server) queryBuilds(questID string, onlySolo, onlyNoReload bool, _ []in
 				npcs = n
 			}
 		}
+		if len(npcFilter) > 0 && !matchesNPCFilter(npcs, npcFilter) {
+			continue
+		}
 		out = append(out, map[string]any{
 			"key":        b.Key,
 			"partyKey":   b.PartyKey,
@@ -772,6 +777,45 @@ func (s *Server) queryBuilds(questID string, onlySolo, onlyNoReload bool, _ []in
 		})
 	}
 	return out
+}
+
+func matchesNPCFilter(npcs []any, filter []int) bool {
+	present := make(map[int]bool, len(npcs))
+	for _, item := range npcs {
+		switch v := item.(type) {
+		case float64:
+			present[int(v)] = true
+		case int:
+			present[v] = true
+		case string:
+			if id, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				present[id] = true
+			}
+		case map[string]any:
+			for _, key := range []string{"id", "masterId", "paramId"} {
+				raw, ok := v[key]
+				if !ok || raw == nil {
+					continue
+				}
+				switch rv := raw.(type) {
+				case float64:
+					present[int(rv)] = true
+				case int:
+					present[rv] = true
+				case string:
+					if id, err := strconv.Atoi(strings.TrimSpace(rv)); err == nil {
+						present[id] = true
+					}
+				}
+			}
+		}
+	}
+	for _, need := range filter {
+		if need > 0 && !present[need] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) findBuild(key string) (StoredBuild, bool) {

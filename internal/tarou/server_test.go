@@ -134,15 +134,21 @@ func TestTarouLocalServerGuestStorageAndStats(t *testing.T) {
 		t.Fatalf("unexpected PBHL stat: %+v", qs)
 	}
 
-	// 4. Verify local build upsert & query.
+	// 4. Verify local build upsert & query (including npcFilter).
 	buildBody, _ := json.Marshal(StoredBuild{
 		QuestID:  "301061",
 		RaidID:   "1003",
 		UserName: "饼",
 		Turn:     4,
 		IsSolo:   false,
-		Deck:     map[string]any{"leader": map[string]any{"masterId": "100"}},
-		Detail:   map[string]any{"actionQueue": []any{}},
+		Deck: map[string]any{
+			"leader": map[string]any{"masterId": "100"},
+			"npcs": []any{
+				map[string]any{"masterId": "3040001000"},
+				map[string]any{"id": 3040002000},
+			},
+		},
+		Detail: map[string]any{"actionQueue": []any{}},
 	})
 	bRes, err := client.Post(srv.BaseURL()+"/__tarou_api/build/upsert", "application/json", bytes.NewReader(buildBody))
 	if err != nil {
@@ -150,7 +156,7 @@ func TestTarouLocalServerGuestStorageAndStats(t *testing.T) {
 	}
 	_ = bRes.Body.Close()
 
-	lBody, _ := json.Marshal(map[string]any{"questId": "301061"})
+	lBody, _ := json.Marshal(map[string]any{"questId": "301061", "npcFilter": []int{3040001000}})
 	lRes, err := client.Post(srv.BaseURL()+"/__tarou_api/build/list", "application/json", bytes.NewReader(lBody))
 	if err != nil {
 		t.Fatalf("POST /build/list failed: %v", err)
@@ -164,6 +170,22 @@ func TestTarouLocalServerGuestStorageAndStats(t *testing.T) {
 	_ = json.NewDecoder(lRes.Body).Decode(&listResp)
 	_ = lRes.Body.Close()
 	if listResp.Data.Total != 1 {
-		t.Fatalf("expected 1 stored local build, got %d", listResp.Data.Total)
+		t.Fatalf("expected 1 stored local build matching npcFilter, got %d", listResp.Data.Total)
+	}
+
+	missBody, _ := json.Marshal(map[string]any{"questId": "301061", "npcFilter": []int{9999999}})
+	missRes, err := client.Post(srv.BaseURL()+"/__tarou_api/build/list", "application/json", bytes.NewReader(missBody))
+	if err != nil {
+		t.Fatalf("POST /build/list (miss) failed: %v", err)
+	}
+	var missResp struct {
+		Data struct {
+			Total int `json:"total"`
+		} `json:"data"`
+	}
+	_ = json.NewDecoder(missRes.Body).Decode(&missResp)
+	_ = missRes.Body.Close()
+	if missResp.Data.Total != 0 {
+		t.Fatalf("expected 0 builds for unmatched npcFilter, got %d", missResp.Data.Total)
 	}
 }

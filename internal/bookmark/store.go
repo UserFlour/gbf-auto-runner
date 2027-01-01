@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"gbf-auto-runner/internal/fileutil"
 )
 
 // Item represents a single GBF bookmark entry (compatible with gbf-bookmark JSON schema).
@@ -163,7 +165,7 @@ func (s *Store) ExportTo(outPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(absOut, raw, 0o644); err != nil {
+	if err := fileutil.WriteFileAtomic(absOut, raw, 0o644); err != nil {
 		return "", err
 	}
 	return absOut, nil
@@ -174,7 +176,7 @@ func (s *Store) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, raw, 0o644)
+	return fileutil.WriteFileAtomic(s.path, raw, 0o644)
 }
 
 func normalizeItems(items []Item) []Item {

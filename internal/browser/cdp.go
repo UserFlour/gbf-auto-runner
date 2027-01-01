@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math/rand"
 	"net/http"
 	"strings"
 	"sync"
@@ -79,7 +80,7 @@ func NewCDPClient(port int) *CDPClient {
 	c := &CDPClient{
 		port:    port,
 		pending: make(map[int64]chan cdpMessage),
-		eventCh: make(chan CDPEvent, 256),
+		eventCh: make(chan CDPEvent, 512),
 	}
 	go c.dispatchEvents()
 	return c
@@ -499,7 +500,9 @@ func (c *CDPClient) Click(ctx context.Context, x, y float64) error {
 	}); err != nil {
 		return err
 	}
-	time.Sleep(35 * time.Millisecond)
+	if err := sleepCtx(ctx, time.Duration(25+rand.Intn(30))*time.Millisecond); err != nil {
+		return err
+	}
 
 	if _, err := c.Call(ctx, "Input.dispatchMouseEvent", map[string]any{
 		"type":       "mousePressed",
@@ -510,7 +513,9 @@ func (c *CDPClient) Click(ctx context.Context, x, y float64) error {
 	}); err != nil {
 		return err
 	}
-	time.Sleep(45 * time.Millisecond)
+	if err := sleepCtx(ctx, time.Duration(30+rand.Intn(45))*time.Millisecond); err != nil {
+		return err
+	}
 
 	_, err := c.Call(ctx, "Input.dispatchMouseEvent", map[string]any{
 		"type":       "mouseReleased",
@@ -520,6 +525,17 @@ func (c *CDPClient) Click(ctx context.Context, x, y float64) error {
 		"clickCount": 1,
 	})
 	return err
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // AcquireNetwork enables CDP Network domain with reference counting so multiple

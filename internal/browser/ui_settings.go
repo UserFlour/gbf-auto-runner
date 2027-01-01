@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"gbf-auto-runner/internal/fileutil"
 )
 
 // UISettings stores persistent WebView UI preferences such as page zoom, brightness, and completion notifications.
@@ -90,7 +92,7 @@ func (s *UISettingsStore) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, raw, 0o644)
+	return fileutil.WriteFileAtomic(s.path, raw, 0o644)
 }
 
 func normalizeUISettings(in UISettings) UISettings {

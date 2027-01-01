@@ -139,3 +139,47 @@ func TestDebugRecorderScriptAndForensicCapture(t *testing.T) {
 		t.Fatalf("expected failure JSON snapshot at %s: %v", failJSON, err)
 	}
 }
+
+func TestDebugRecorderPruneOldSessions(t *testing.T) {
+	tmp := t.TempDir()
+	rec := NewDebugRecorder(tmp)
+	rec.maxSessions = 2
+	rec.maxFailureKeep = 2
+	rec.maxTotalBytes = 0 // test count-based pruning
+
+	// Create 4 normal sessions and 1 failure session with deterministic mod times.
+	base := time.Now().Add(-10 * time.Minute)
+	names := []string{
+		"session_20260101_000001",
+		"session_20260101_000002_fail",
+		"session_20260101_000003",
+		"session_20260101_000004",
+		"session_20260101_000005",
+	}
+	for i, name := range names {
+		dir := filepath.Join(tmp, name)
+		_ = os.MkdirAll(filepath.Join(dir, "failures"), 0o755)
+		_ = os.WriteFile(filepath.Join(dir, "timeline.log"), []byte("log"), 0o644)
+		if strings.HasSuffix(name, "_fail") {
+			_ = os.WriteFile(filepath.Join(dir, "failures", "fail_001.json"), []byte("{}"), 0o644)
+		}
+		mt := base.Add(time.Duration(i) * time.Minute)
+		_ = os.Chtimes(dir, mt, mt)
+	}
+
+	activeDir := filepath.Join(tmp, "session_20260101_000005")
+	rec.pruneOldSessions(activeDir)
+
+	// Oldest 2 normal sessions (000001, 000003) should be pruned;
+	// failure session (000002_fail), newest normal (000004), and active (000005) should remain.
+	for _, gone := range []string{"session_20260101_000001", "session_20260101_000003"} {
+		if _, err := os.Stat(filepath.Join(tmp, gone)); !os.IsNotExist(err) {
+			t.Fatalf("expected old session %s to be pruned", gone)
+		}
+	}
+	for _, kept := range []string{"session_20260101_000002_fail", "session_20260101_000004", "session_20260101_000005"} {
+		if _, err := os.Stat(filepath.Join(tmp, kept)); err != nil {
+			t.Fatalf("expected session %s to be kept: %v", kept, err)
+		}
+	}
+}

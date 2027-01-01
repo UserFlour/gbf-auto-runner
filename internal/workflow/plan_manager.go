@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gbf-auto-runner/internal/browser"
+	"gbf-auto-runner/internal/fileutil"
 )
 
 // FolderConfig defines a collapsible directory group in the【脚本规划】page.
@@ -188,7 +189,7 @@ func (m *PlanManager) persistAssistLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.assistPath, raw, 0o644)
+	return fileutil.WriteFileAtomic(m.assistPath, raw, 0o644)
 }
 
 // GetTasksJSON implements browser.PlanController (returns PlanDocument JSON).
@@ -621,7 +622,7 @@ func (m *PlanManager) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.planPath, raw, 0o644)
+	return fileutil.WriteFileAtomic(m.planPath, raw, 0o644)
 }
 
 func parsePlanJSON(raw []byte) (PlanDocument, error) {

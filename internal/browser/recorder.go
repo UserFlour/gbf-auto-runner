@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -136,16 +137,27 @@ type timelineEntry struct {
 
 var nonFileSafeRe = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 
+type netBodyJob struct {
+	cdp *CDPClient
+	req *pendingNetReq
+}
+
 // DebugRecorder records a chronological session of page snapshots, user clicks,
 // and CDP network requests/responses when debug mode is toggled ON.
 type DebugRecorder struct {
-	baseDir        string
-	rotateInterval time.Duration
+	baseDir           string
+	rotateInterval    time.Duration
+	maxSessions       int
+	maxFailureKeep    int
+	maxTotalBytes     int64
+	netBodyCh         chan netBodyJob
+	workerOnce        sync.Once
 
 	mu               sync.Mutex
 	cdp              *CDPClient
 	cdpHooked        bool
 	active           bool
+	compactMode      bool // When true, skips fetching/writing full HTTP response bodies while keeping timeline + failure snapshots
 	segmentStartedAt time.Time
 	sessionDir       string
 	absSessionDir    string
@@ -160,7 +172,8 @@ type DebugRecorder struct {
 }
 
 // NewDebugRecorder creates a recorder writing session folders under baseDir (default "logs"),
-// automatically rotating into a new timestamped directory every 5 minutes while active.
+// automatically rotating into a new timestamped directory every 5 minutes while active
+// and pruning old sessions to keep disk usage bounded.
 func NewDebugRecorder(baseDir string) *DebugRecorder {
 	if baseDir == "" {
 		baseDir = "logs"
@@ -168,7 +181,99 @@ func NewDebugRecorder(baseDir string) *DebugRecorder {
 	return &DebugRecorder{
 		baseDir:        baseDir,
 		rotateInterval: 5 * time.Minute,
+		maxSessions:    30,
+		maxFailureKeep: 50,
+		maxTotalBytes:  512 * 1024 * 1024, // 512 MB cap
+		netBodyCh:      make(chan netBodyJob, 64),
 		pendingNet:     make(map[string]*pendingNetReq),
+	}
+}
+
+// SetCompactMode toggles compact recording mode (skips full HTTP response body capture
+// to reduce I/O and disk usage, while still recording timeline events and forensic failure snapshots).
+func (r *DebugRecorder) SetCompactMode(compact bool) {
+	r.mu.Lock()
+	r.compactMode = compact
+	r.mu.Unlock()
+}
+
+func (r *DebugRecorder) ensureWorkers() {
+	r.workerOnce.Do(func() {
+		for i := 0; i < 2; i++ {
+			go r.netBodyWorker()
+		}
+	})
+}
+
+func (r *DebugRecorder) netBodyWorker() {
+	for job := range r.netBodyCh {
+		r.processFinishedNetReq(job.cdp, job.req)
+	}
+}
+
+func (r *DebugRecorder) processFinishedNetReq(cdp *CDPClient, req *pendingNetReq) {
+	if req == nil {
+		return
+	}
+	r.mu.Lock()
+	active := r.active
+	compact := r.compactMode
+	r.mu.Unlock()
+	if !active {
+		return
+	}
+
+	body := ""
+	if !compact && cdp != nil && isTextMime(req.MimeType) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		b, isB64, err := cdp.GetResponseBody(ctx, req.RequestID)
+		cancel()
+		if err == nil && !isB64 {
+			body = b
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.active {
+		return
+	}
+	now := time.Now()
+	r.maybeRotateLocked(now)
+	ts := now.Format("15:04:05.000")
+	bodyFile := ""
+	if !compact && len(body) > 2048 {
+		r.netSeq++
+		ext := ".txt"
+		if strings.Contains(req.MimeType, "json") {
+			ext = ".json"
+		} else if strings.Contains(req.MimeType, "html") {
+			ext = ".html"
+		}
+		bodyFile = filepath.Join("net", fmt.Sprintf("%03d_%s%s", r.netSeq, slugFromURL(req.URL), ext))
+		_ = os.WriteFile(filepath.Join(r.absSessionDir, bodyFile), []byte(body), 0o644)
+	}
+
+	r.writeJSONLLocked(now, "NET_RES", map[string]any{
+		"requestId": req.RequestID,
+		"status":    req.Status,
+		"mimeType":  req.MimeType,
+		"method":    req.Method,
+		"url":       req.URL,
+		"bodyFile":  bodyFile,
+		"body":      truncateStr(body, 4096),
+	})
+
+	preview := strings.ReplaceAll(truncateStr(body, 300), "\n", " ")
+	if bodyFile != "" {
+		r.writeLogLocked(fmt.Sprintf("[%s] [NET_RES] %d %s %s | file=%s | preview=%s\n",
+			ts, req.Status, req.Method, req.URL, bodyFile, preview))
+	} else if preview != "" {
+		r.writeLogLocked(fmt.Sprintf("[%s] [NET_RES] %d %s %s | body=%s\n",
+			ts, req.Status, req.Method, req.URL, preview))
+	} else {
+		r.writeLogLocked(fmt.Sprintf("[%s] [NET_RES] %d %s %s\n",
+			ts, req.Status, req.Method, req.URL))
 	}
 }
 
@@ -312,7 +417,136 @@ func (r *DebugRecorder) openSegmentLocked(now time.Time) error {
 	r.pageSeq = 0
 	r.netSeq = 0
 	r.failSeq = 0
+
+	go r.pruneOldSessions(absDir)
 	return nil
+}
+
+// pruneOldSessions removes old session_* directories when count or total disk usage exceeds limits.
+// Sessions containing forensic failure snapshots are preserved longer than routine sessions.
+func (r *DebugRecorder) pruneOldSessions(activeAbsDir string) {
+	if r.maxSessions <= 0 && r.maxTotalBytes <= 0 {
+		return
+	}
+	absBase, err := filepath.Abs(r.baseDir)
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(absBase)
+	if err != nil {
+		return
+	}
+
+	type sessInfo struct {
+		path       string
+		name       string
+		modTime    time.Time
+		size       int64
+		hasFailure bool
+	}
+
+	var sessions []sessInfo
+	var totalBytes int64
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "session_") {
+			continue
+		}
+		full := filepath.Join(absBase, e.Name())
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		sz := dirSizeBytes(full)
+		hasFail := dirHasFiles(filepath.Join(full, "failures"))
+		sessions = append(sessions, sessInfo{
+			path:       full,
+			name:       e.Name(),
+			modTime:    info.ModTime(),
+			size:       sz,
+			hasFailure: hasFail,
+		})
+		totalBytes += sz
+	}
+
+	// Sort oldest first so we evict the oldest sessions first.
+	sort.Slice(sessions, func(i, j int) bool {
+		if !sessions[i].modTime.Equal(sessions[j].modTime) {
+			return sessions[i].modTime.Before(sessions[j].modTime)
+		}
+		return sessions[i].name < sessions[j].name
+	})
+
+	normalCount := 0
+	failCount := 0
+	for _, s := range sessions {
+		if s.hasFailure {
+			failCount++
+		} else {
+			normalCount++
+		}
+	}
+
+	// Pass 1: evict oldest non-failure sessions first when exceeding maxSessions or maxTotalBytes.
+	removed := make([]bool, len(sessions))
+	for i, s := range sessions {
+		if s.path == activeAbsDir || s.hasFailure {
+			continue
+		}
+		overCount := r.maxSessions > 0 && normalCount > r.maxSessions
+		overBytes := r.maxTotalBytes > 0 && totalBytes > r.maxTotalBytes
+		if !overCount && !overBytes {
+			break
+		}
+		if os.RemoveAll(s.path) == nil {
+			removed[i] = true
+			normalCount--
+			totalBytes -= s.size
+		}
+	}
+
+	// Pass 2: if still over maxFailureKeep or maxTotalBytes, evict oldest failure sessions too.
+	for i, s := range sessions {
+		if removed[i] || s.path == activeAbsDir || !s.hasFailure {
+			continue
+		}
+		overFail := r.maxFailureKeep > 0 && failCount > r.maxFailureKeep
+		overBytes := r.maxTotalBytes > 0 && totalBytes > r.maxTotalBytes
+		if !overFail && !overBytes {
+			break
+		}
+		if os.RemoveAll(s.path) == nil {
+			removed[i] = true
+			failCount--
+			totalBytes -= s.size
+		}
+	}
+}
+
+func dirSizeBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+func dirHasFiles(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *DebugRecorder) maybeRotateLocked(now time.Time) {
@@ -795,59 +1029,14 @@ func (r *DebugRecorder) handleCDPEvent(ev CDPEvent) {
 			return
 		}
 
-		body := ""
-		if isTextMime(req.MimeType) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			b, isB64, err := cdp.GetResponseBody(ctx, req.RequestID)
-			cancel()
-			if err == nil && !isB64 {
-				body = b
-			}
+		// Dispatch response body retrieval asynchronously so CDPClient.dispatchEvents()
+		// is never blocked by slow GetResponseBody RPCs or disk writes.
+		r.ensureWorkers()
+		select {
+		case r.netBodyCh <- netBodyJob{cdp: cdp, req: req}:
+		default:
+			// Drop body fetch if worker queue is saturated to protect event pipeline.
 		}
-
-		r.mu.Lock()
-		if !r.active {
-			r.mu.Unlock()
-			return
-		}
-		now := time.Now()
-		r.maybeRotateLocked(now)
-		ts := now.Format("15:04:05.000")
-		bodyFile := ""
-		if len(body) > 2048 {
-			r.netSeq++
-			ext := ".txt"
-			if strings.Contains(req.MimeType, "json") {
-				ext = ".json"
-			} else if strings.Contains(req.MimeType, "html") {
-				ext = ".html"
-			}
-			bodyFile = filepath.Join("net", fmt.Sprintf("%03d_%s%s", r.netSeq, slugFromURL(req.URL), ext))
-			_ = os.WriteFile(filepath.Join(r.absSessionDir, bodyFile), []byte(body), 0o644)
-		}
-
-		r.writeJSONLLocked(now, "NET_RES", map[string]any{
-			"requestId": req.RequestID,
-			"status":    req.Status,
-			"mimeType":  req.MimeType,
-			"method":    req.Method,
-			"url":       req.URL,
-			"bodyFile":  bodyFile,
-			"body":      truncateStr(body, 4096),
-		})
-
-		preview := strings.ReplaceAll(truncateStr(body, 300), "\n", " ")
-		if bodyFile != "" {
-			r.writeLogLocked(fmt.Sprintf("[%s] [NET_RES] %d %s %s | file=%s | preview=%s\n",
-				ts, req.Status, req.Method, req.URL, bodyFile, preview))
-		} else if preview != "" {
-			r.writeLogLocked(fmt.Sprintf("[%s] [NET_RES] %d %s %s | body=%s\n",
-				ts, req.Status, req.Method, req.URL, preview))
-		} else {
-			r.writeLogLocked(fmt.Sprintf("[%s] [NET_RES] %d %s %s\n",
-				ts, req.Status, req.Method, req.URL))
-		}
-		r.mu.Unlock()
 
 	case "Network.loadingFailed":
 		var p struct {

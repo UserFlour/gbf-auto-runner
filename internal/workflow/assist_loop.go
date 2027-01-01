@@ -104,6 +104,7 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 	var latestRaids []assistRaidItem
 	pendingAssistReq := make(map[string]bool)
 	blacklist := make(map[string]time.Time)
+	bodyFetchSem := make(chan struct{}, 2)
 
 	var lastBattleNetUnix atomic.Int64
 	var lastResultContentOKUnix atomic.Int64
@@ -211,7 +212,7 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 				} `json:"response"`
 			}
 			if json.Unmarshal(ev.Params, &p) == nil {
-				if p.Response.Status == 200 && (strings.Contains(p.Response.URL, "/result/content/index") || strings.Contains(p.Response.URL, "/resultmulti/content/index")) {
+				if p.Response.Status == 200 && isResultContentOKURL(p.Response.URL) {
 					lastResultContentOKUnix.Store(time.Now().UnixNano())
 				}
 				if isBattleNetworkURL(p.Response.URL) {
@@ -238,19 +239,27 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			if !isAssistList {
 				return
 			}
-			bodyCtx, bodyCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			body, isB64, err := r.CDP.GetResponseBody(bodyCtx, p.RequestID)
-			bodyCancel()
-			if err != nil || isB64 || body == "" {
-				return
-			}
-			var parsed struct {
-				AssistRaidsData []assistRaidItem `json:"assist_raids_data"`
-			}
-			if json.Unmarshal([]byte(body), &parsed) == nil {
-				listMu.Lock()
-				latestRaids = parsed.AssistRaidsData
-				listMu.Unlock()
+			// Fetch assist_list response body asynchronously so CDPClient.dispatchEvents() is never blocked.
+			select {
+			case bodyFetchSem <- struct{}{}:
+				go func(reqID string) {
+					defer func() { <-bodyFetchSem }()
+					bodyCtx, bodyCancel := context.WithTimeout(ctx, 3*time.Second)
+					body, isB64, err := r.CDP.GetResponseBody(bodyCtx, reqID)
+					bodyCancel()
+					if err != nil || isB64 || body == "" {
+						return
+					}
+					var parsed struct {
+						AssistRaidsData []assistRaidItem `json:"assist_raids_data"`
+					}
+					if json.Unmarshal([]byte(body), &parsed) == nil {
+						listMu.Lock()
+						latestRaids = parsed.AssistRaidsData
+						listMu.Unlock()
+					}
+				}(p.RequestID)
+			default:
 			}
 		}
 	})
@@ -280,77 +289,6 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 		listMu.Lock()
 		blacklist[raidID] = time.Now().Add(3 * time.Minute)
 		listMu.Unlock()
-	}
-
-	isBattleAutoOrAttacking := func() bool {
-		v, err := r.CDP.Eval(ctx, `(() => {
-			try {
-				if (window.stage && window.stage.gGameStatus) {
-					const s = window.stage.gGameStatus;
-					if (s.auto_attack || s.attacking || s.is_auto_attack) return true;
-				}
-				const readyAuto = document.querySelector('.btn-ready-auto');
-				if (readyAuto) {
-					const st = window.getComputedStyle(readyAuto);
-					if (st && st.display !== 'none' && st.visibility !== 'hidden') return true;
-				}
-			} catch (_) {}
-			return false;
-		})()`)
-		if err != nil {
-			return false
-		}
-		b, _ := v.(bool)
-		return b
-	}
-
-	isBattleReadyForInput := func() bool {
-		v, err := r.CDP.Eval(ctx, `(() => {
-			try {
-				const atk = document.querySelector('.btn-attack-start');
-				if (!atk) return false;
-				const st = window.getComputedStyle(atk);
-				if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return false;
-				const rect = atk.getBoundingClientRect();
-				return rect.width > 10 && rect.height > 10 && rect.left >= 0 && rect.left < window.innerWidth;
-			} catch (_) {}
-			return false;
-		})()`)
-		if err != nil {
-			return false
-		}
-		b, _ := v.(bool)
-		return b
-	}
-
-	isPartyWiped := func() bool {
-		v, err := r.CDP.Eval(ctx, `(() => {
-			try {
-				const sels = [
-					'.btn-revival',
-					'div#pop .pop-cheer.pop-show',
-					'div#pop .pop-limit-over.pop-show',
-					'div#pop .pop-result-withdraw.pop-show',
-					'div#pop .pop-cheer',
-					'div#pop .pop-limit-over',
-					'div#pop .pop-result-withdraw'
-				];
-				for (const s of sels) {
-					const el = document.querySelector(s);
-					if (!el) continue;
-					const st = window.getComputedStyle(el);
-					if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) continue;
-					const rect = el.getBoundingClientRect();
-					if (rect.width > 10 && rect.height > 10) return true;
-				}
-			} catch (_) {}
-			return false;
-		})()`)
-		if err != nil {
-			return false
-		}
-		b, _ := v.(bool)
-		return b
 	}
 
 	pickAndClickAssistRoom := func() (bool, string) {
@@ -485,25 +423,14 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 		}
 
 		// Recover from transient "Processing. Please wait." force modals.
-		if v, err := r.CDP.Eval(ctx, `(() => {
-			try {
-				const el = document.querySelector('div#pop-force .pop-show, div#pop-force .common-pop-error');
-				if (!el) return false;
-				const st = window.getComputedStyle(el);
-				if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
-				const txt = (el.innerText || el.textContent || '').toLowerCase();
-				return txt.includes('processing') || txt.includes('処理中');
-			} catch (_) { return false; }
-		})()`); err == nil {
-			if isProc, _ := v.(bool); isProc {
-				_, _, _, _ = r.ClickAnySelector(ctx,
-					SelectorTarget{Selector: "div#pop-force .btn-usual-ok"},
-					SelectorTarget{Selector: "div#pop-force .btn-usual-close"},
-				)
-				report("[恢复] 检测到服务器处理中弹窗 (Processing)，点击确认等待重载")
-				_ = r.SleepJitter(ctx, 2000*time.Millisecond, 500*time.Millisecond)
-				continue
-			}
+		if checkForcePopup(ctx, r.CDP) == "processing" {
+			_, _, _, _ = r.ClickAnySelector(ctx,
+				SelectorTarget{Selector: "div#pop-force .btn-usual-ok"},
+				SelectorTarget{Selector: "div#pop-force .btn-usual-close"},
+			)
+			report("[恢复] 检测到服务器处理中弹窗 (Processing)，点击确认等待重载")
+			_ = r.SleepJitter(ctx, 2000*time.Millisecond, 500*time.Millisecond)
+			continue
 		}
 
 		switch {
@@ -721,7 +648,7 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			}
 
 			// Check party wipe in finish/turn_exit modes.
-			if isPartyWiped() {
+			if isPartyWiped(ctx, r.CDP) {
 				inRaid = false
 				succeeded++
 				report(fmt.Sprintf("[救援战斗] 检测到我方全灭，完成第 %d/%d 轮并返回救援列表", totalDone(), cfg.TargetCount))
@@ -762,7 +689,7 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			switch cfg.BattleMode {
 			case "wanpan":
 				// 摸一下就退：不按 FA，直接点 Attack，发包后立刻退出到救援列表
-				if !wanpanAttacked && isBattleReadyForInput() {
+				if !wanpanAttacked && isBattleReadyForInput(ctx, r.CDP) {
 					if clicked, _, err := r.ClickSelector(ctx, ".btn-attack-start", ""); err == nil && clicked {
 						wanpanAttacked = true
 						report("[救援战斗] 摸一下：已点击 Attack")
@@ -791,9 +718,9 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 				}
 				if time.Since(raidEnteredAt) >= 2500*time.Millisecond &&
 					(lastAutoClickAt.IsZero() || time.Since(lastAutoClickAt) >= 3000*time.Millisecond) {
-					if isBattleAutoOrAttacking() {
+					if isBattleAutoOrAttacking(ctx, r.CDP) {
 						lastAutoClickAt = time.Now()
-					} else if isBattleReadyForInput() {
+					} else if isBattleReadyForInput(ctx, r.CDP) {
 						if clicked, _, err := r.ClickSelector(ctx, "div.cnt-raid > div.btn-auto", ""); err == nil && clicked {
 							lastAutoClickAt = time.Now()
 							report(fmt.Sprintf("[救援战斗] 点击 FULL AUTO（目标 %d 回合后退出）", cfg.ExitAfterTurns))
@@ -806,9 +733,9 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			default: // "finish"
 				if time.Since(raidEnteredAt) >= 2500*time.Millisecond &&
 					(lastAutoClickAt.IsZero() || time.Since(lastAutoClickAt) >= 3000*time.Millisecond) {
-					if isBattleAutoOrAttacking() {
+					if isBattleAutoOrAttacking(ctx, r.CDP) {
 						lastAutoClickAt = time.Now()
-					} else if isBattleReadyForInput() {
+					} else if isBattleReadyForInput(ctx, r.CDP) {
 						if clicked, _, err := r.ClickSelector(ctx, "div.cnt-raid > div.btn-auto", ""); err == nil && clicked {
 							lastAutoClickAt = time.Now()
 							report("[救援战斗] 点击 FULL AUTO，等待战斗结束")

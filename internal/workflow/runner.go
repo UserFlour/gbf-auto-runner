@@ -15,9 +15,26 @@ import (
 	"gbf-auto-runner/internal/vision"
 )
 
+// CDPDriver abstracts the CDP client methods used by workflows so state machines
+// can be tested offline with mock drivers.
+type CDPDriver interface {
+	AcquireNetwork(ctx context.Context) error
+	ReleaseNetwork(ctx context.Context) error
+	OnEvent(fn func(browser.CDPEvent)) func()
+	GetResponseBody(ctx context.Context, requestID string) (string, bool, error)
+	Eval(ctx context.Context, expression string) (any, error)
+	CurrentURL(ctx context.Context) (string, error)
+	BodyText(ctx context.Context) (string, error)
+	Navigate(ctx context.Context, url string) error
+	Screenshot(ctx context.Context) (image.Image, []byte, error)
+	Click(ctx context.Context, x, y float64) error
+	ClickImagePixel(ctx context.Context, px, py int) error
+	FindElement(ctx context.Context, selector string, containsText string) (browser.ElementRect, error)
+}
+
 // Runner provides high-level automation primitives on top of CDP and template matching.
 type Runner struct {
-	CDP          *browser.CDPClient
+	CDP          CDPDriver
 	Recorder     *browser.DebugRecorder
 	TemplatesDir string
 	CapturesDir  string
@@ -25,8 +42,8 @@ type Runner struct {
 	rng          *rand.Rand
 }
 
-// NewRunner creates a workflow runner using the given CDP client and asset directories.
-func NewRunner(cdp *browser.CDPClient, templatesDir, capturesDir string, logger *log.Logger) *Runner {
+// NewRunner creates a workflow runner using the given CDP driver and asset directories.
+func NewRunner(cdp CDPDriver, templatesDir, capturesDir string, logger *log.Logger) *Runner {
 	if logger == nil {
 		logger = log.New(os.Stdout, "[runner] ", log.Ltime)
 	}
@@ -138,11 +155,12 @@ func (r *Runner) ClickElement(ctx context.Context, el browser.ElementRect) error
 func (r *Runner) clickElementWithMeta(ctx context.Context, selector, filterTxt string, el browser.ElementRect) error {
 	cx := el.X + el.Width/2
 	cy := el.Y + el.Height/2
+	// Center-weighted triangular jitter (sum of two uniforms centered at 0) for more natural clicks.
 	if el.Width > 8 {
-		cx += (r.rng.Float64() - 0.5) * el.Width * 0.45
+		cx += (r.rng.Float64() + r.rng.Float64() - 1.0) * el.Width * 0.35
 	}
 	if el.Height > 8 {
-		cy += (r.rng.Float64() - 0.5) * el.Height * 0.45
+		cy += (r.rng.Float64() + r.rng.Float64() - 1.0) * el.Height * 0.35
 	}
 	if r.Recorder != nil {
 		r.Recorder.RecordScriptClick(browser.ScriptClickEvent{
@@ -160,10 +178,12 @@ func (r *Runner) clickElementWithMeta(ctx context.Context, selector, filterTxt s
 			RectH:     el.Height,
 		})
 	}
-	_, _ = r.CDP.Eval(ctx, "window.__gbfSetOverlayPassthrough && window.__gbfSetOverlayPassthrough(true)")
-	defer func() {
-		_, _ = r.CDP.Eval(context.Background(), "window.__gbfSetOverlayPassthrough && window.__gbfSetOverlayPassthrough(false)")
-	}()
+	toggled, _ := r.CDP.Eval(ctx, "Boolean(window.__gbfSetOverlayPassthrough && window.__gbfSetOverlayPassthrough(true))")
+	if b, _ := toggled.(bool); b {
+		defer func() {
+			_, _ = r.CDP.Eval(context.Background(), "window.__gbfSetOverlayPassthrough && window.__gbfSetOverlayPassthrough(false)")
+		}()
+	}
 	return r.CDP.Click(ctx, cx, cy)
 }
 
