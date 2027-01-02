@@ -335,11 +335,32 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 		return false
 	}
 
+	dismissForcePopup := func() {
+		if clicked, _, _, err := r.ClickAnySelector(ctx,
+			SelectorTarget{Selector: "div#pop-force .btn-usual-ok"},
+			SelectorTarget{Selector: "div#pop-force .btn-usual-close"},
+			SelectorTarget{Selector: "div#pop .common-pop-error .btn-usual-ok"},
+		); err == nil && clicked {
+			_ = r.SleepJitter(ctx, 1600*time.Millisecond, 400*time.Millisecond)
+		}
+		// If a stale #pop-force error modal still persists after clicking OK (e.g. SPA hash transition),
+		// force a clean page reload so subsequent tasks never inherit it.
+		if checkForcePopup(ctx, r.CDP) == "error" {
+			_, _ = r.CDP.Eval(ctx, "location.reload(false)")
+			_ = r.SleepJitter(ctx, 1800*time.Millisecond, 400*time.Millisecond)
+		}
+	}
+
 	report("任务启动，准备进入副本")
 
-	// When starting a subsequent queued task, always navigate away from the previous task's
-	// residual #raid / #result / #quest/supporter page before entering the state machine.
+	// When starting a subsequent queued task, first clear any residual #pop-force error/processing modal
+	// left behind by the previous task (GBF SPA hash navigation does NOT close #pop-force!),
+	// then navigate to this task's QuestURL.
 	if cfg.RequireFreshNav && cfg.QuestURL != "" {
+		if checkForcePopup(ctx, r.CDP) != "" {
+			report("[恢复] 清理上一任务残留的错误/提示弹窗")
+			dismissForcePopup()
+		}
 		report("[导航] 切换任务，跳转至目标副本 " + cfg.QuestURL)
 		if err := r.CDP.Navigate(ctx, cfg.QuestURL); err != nil {
 			report("[导航] 跳转失败: " + err.Error())
@@ -408,11 +429,13 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 		}
 
 		// Circuit-breaker: if create_quest returned 4xx/5xx or game error page/modal appeared,
-		// stop retrying this quest (e.g. daily host limit reached) and move on to the next queued task.
+		// stop retrying this quest (e.g. daily host limit reached), dismiss the force error modal
+		// so it never bleeds into the next queued task, and move on.
 		if createQuestFailed.Load() || forcePopup == "error" {
 			cbReason := fmt.Sprintf("开本失败/错误弹窗熔断 (createQuestFailed=%v, forcePopup=%s)", createQuestFailed.Load(), forcePopup)
 			r.RecordFailure(ctx, buildFailureReport("circuit_breaker", cbReason))
 			report("[保护熔断] 检测到开本失败/错误弹窗（可能今日自发次数已满或素材不足），跳过本任务剩余轮次")
+			dismissForcePopup()
 			return QuestLoopResult{Succeeded: succeededRuns, Failed: failedRuns, Target: cfg.MaxRuns, StopReason: "已达上限"}, nil
 		}
 

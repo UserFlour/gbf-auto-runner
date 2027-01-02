@@ -6,6 +6,7 @@ import (
 	"image"
 	"io"
 	"log"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -209,5 +210,66 @@ func TestRunQuestLoopRequireFreshNavLeavesStaleRaid(t *testing.T) {
 	defer navMu.Unlock()
 	if len(navCalls) == 0 || navCalls[0] != targetURL {
 		t.Fatalf("expected first navigation to %s to leave stale raid, got %v", targetURL, navCalls)
+	}
+}
+
+func TestRunQuestLoopCircuitBreakerDismissesForcePopupForNextTask(t *testing.T) {
+	var mu sync.Mutex
+	forcePopupVisible := true
+	dismissClicks := 0
+
+	mock := &mockCDPDriver{
+		url: "https://game.granbluefantasy.jp/#quest/supporter/305711/1/0/41",
+		evalFn: func(expr string) (any, error) {
+			if strings.Contains(expr, "common-pop-error.pop-show") {
+				mu.Lock()
+				vis := forcePopupVisible
+				mu.Unlock()
+				if vis {
+					return "error", nil
+				}
+				return "", nil
+			}
+			return nil, nil
+		},
+		findFn: func(selector, _ string) (browser.ElementRect, error) {
+			mu.Lock()
+			vis := forcePopupVisible
+			mu.Unlock()
+			if vis && selector == "div#pop-force .btn-usual-ok" {
+				return browser.ElementRect{Found: true, Visible: true, Width: 106, Height: 27}, nil
+			}
+			return browser.ElementRect{Found: false}, nil
+		},
+		clickFn: func(_, _ float64) error {
+			mu.Lock()
+			dismissClicks++
+			forcePopupVisible = false
+			mu.Unlock()
+			return nil
+		},
+	}
+	r := NewRunner(mock, "", "", log.New(io.Discard, "", 0))
+
+	cfg := DefaultQuestLoopConfig()
+	cfg.TaskName = "火禁祸"
+	cfg.QuestURL = mock.url
+	cfg.MaxRuns = 4
+	cfg.PollInterval = 15 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res, err := RunQuestLoop(ctx, r, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.StopReason != "已达上限" {
+		t.Fatalf("expected StopReason=已达上限, got %q", res.StopReason)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if dismissClicks == 0 || forcePopupVisible {
+		t.Fatalf("expected circuit breaker to dismiss #pop-force before returning, dismissClicks=%d visible=%v", dismissClicks, forcePopupVisible)
 	}
 }
