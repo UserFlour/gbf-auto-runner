@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 )
 
@@ -23,6 +24,25 @@ func isBattleNetworkURL(u string) bool {
 // isResultContentOKURL reports whether u is a GBF battle result settlement endpoint.
 func isResultContentOKURL(u string) bool {
 	return strings.Contains(u, "/result/content/index") || strings.Contains(u, "/resultmulti/content/index")
+}
+
+// isMeaningfulBattleWSFrame reports whether a CDP Network.webSocketFrame* event carries
+// real Socket.IO raid traffic (e.g. "42[...]") rather than Engine.IO keep-alive pings ("2"/"3"/"6").
+// Ignoring keep-alive frames prevents an idle dead-raid WebSocket from resetting battle stall timers forever.
+func isMeaningfulBattleWSFrame(params json.RawMessage) bool {
+	var p struct {
+		Response struct {
+			PayloadData string `json:"payloadData"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return false
+	}
+	payload := strings.TrimSpace(p.Response.PayloadData)
+	if len(payload) <= 2 {
+		return false
+	}
+	return strings.HasPrefix(payload, "42")
 }
 
 // checkForcePopup inspects force-modal / error-page containers and returns:
@@ -104,12 +124,14 @@ func isBattleReadyForInput(ctx context.Context, cdp CDPDriver) bool {
 	return b
 }
 
-// isPartyWiped reports whether any party-wipe / revival / cheer dialog is currently visible.
+// isPartyWiped reports whether any party-wipe / revival / cheer / wipe-tips overlay is visible,
+// or all active front-line party members are knocked out with auto-attack stopped.
 func isPartyWiped(ctx context.Context, cdp CDPDriver) bool {
 	v, err := cdp.Eval(ctx, `(() => {
 		try {
 			const sels = [
 				'.btn-revival',
+				'div.cnt-raid .prt-tips',
 				'div#pop .pop-cheer.pop-show',
 				'div#pop .pop-limit-over.pop-show',
 				'div#pop .pop-result-withdraw.pop-show',
@@ -125,8 +147,32 @@ func isPartyWiped(ctx context.Context, cdp CDPDriver) bool {
 				const rect = el.getBoundingClientRect();
 				if (rect.width > 10 && rect.height > 10) return true;
 			}
+			if (window.stage && window.stage.gGameStatus) {
+				const s = window.stage.gGameStatus;
+				if (!s.attacking && !s.auto_attack && s.player && Array.isArray(s.player.param) && s.player.param.length > 0) {
+					const allDead = s.player.param.every(p => !p || (Number(p.hp) <= 0 && !p.alive));
+					if (allDead) return true;
+				}
+			}
 		} catch (_) {}
 		return false;
+	})()`)
+	if err != nil {
+		return false
+	}
+	b, _ := v.(bool)
+	return b
+}
+
+// isBattleConcludedInState reports whether GBF's live battle state indicates the raid has finished.
+func isBattleConcludedInState(ctx context.Context, cdp CDPDriver) bool {
+	v, err := cdp.Eval(ctx, `(() => {
+		try {
+			const s = window.stage && window.stage.gGameStatus;
+			return Boolean(s && s.finish);
+		} catch (_) {
+			return false;
+		}
 	})()`)
 	if err != nil {
 		return false

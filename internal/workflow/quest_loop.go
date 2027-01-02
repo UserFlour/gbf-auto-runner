@@ -180,7 +180,9 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 				status = p.Response.Status
 			}
 		case "Network.webSocketFrameReceived", "Network.webSocketFrameSent":
-			lastBattleNetUnix.Store(time.Now().UnixNano())
+			if isMeaningfulBattleWSFrame(ev.Params) {
+				lastBattleNetUnix.Store(time.Now().UnixNano())
+			}
 			return
 		default:
 			return
@@ -483,12 +485,14 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 				}
 			}
 
-			// 1) If boss is defeated while wiped (or battle ended), click the Result button immediately.
-			if clicked, _, _, err := r.ClickAnySelector(ctx,
+			// 1) If boss is defeated while wiped (or battle ended / Battle Concluded popup), click Result / OK immediately.
+			if clicked, t, _, err := r.ClickAnySelector(ctx,
 				SelectorTarget{Selector: "div.prt-command-end > div.btn-result"},
 				SelectorTarget{Selector: ".btn-result"},
+				SelectorTarget{Selector: "div#pop .pop-rematch-fail.pop-show .btn-usual-ok"},
+				SelectorTarget{Selector: "div#pop .pop-rematch-fail .btn-usual-ok"},
 			); err == nil && clicked {
-				report("[战斗中] Boss 已击破，点击进入结算 (.btn-result)")
+				report("[战斗中] Boss 已击破/战斗已结束，点击进入结算 (" + t.Selector + ")")
 				_ = r.SleepJitter(ctx, 1400*time.Millisecond, 400*time.Millisecond)
 				continue
 			}

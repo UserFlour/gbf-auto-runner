@@ -221,7 +221,9 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			}
 
 		case "Network.webSocketFrameReceived", "Network.webSocketFrameSent":
-			lastBattleNetUnix.Store(time.Now().UnixNano())
+			if isMeaningfulBattleWSFrame(ev.Params) {
+				lastBattleNetUnix.Store(time.Now().UnixNano())
+			}
 
 		case "Network.loadingFinished":
 			var p struct {
@@ -647,7 +649,20 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 				}
 			}
 
-			// Check party wipe in finish/turn_exit modes.
+			// 1) If boss is defeated / battle concluded popup appeared ("Battle Concluded: This battle has ended"),
+			// click Result / OK immediately instead of stalling until 120s timeout.
+			if clicked, t, _, err := r.ClickAnySelector(ctx,
+				SelectorTarget{Selector: "div.prt-command-end > div.btn-result"},
+				SelectorTarget{Selector: ".btn-result"},
+				SelectorTarget{Selector: "div#pop .pop-rematch-fail.pop-show .btn-usual-ok"},
+				SelectorTarget{Selector: "div#pop .pop-rematch-fail .btn-usual-ok"},
+			); err == nil && clicked {
+				report("[救援战斗] 检测到战斗已结束，点击进入结算 (" + t.Selector + ")")
+				_ = r.SleepJitter(ctx, 1400*time.Millisecond, 400*time.Millisecond)
+				continue
+			}
+
+			// 2) Check party wipe (including full-screen .prt-tips overlay and all-dead gGameStatus).
 			if isPartyWiped(ctx, r.CDP) {
 				inRaid = false
 				succeeded++
@@ -655,6 +670,18 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 				_ = r.CDP.Navigate(ctx, assistURL)
 				_ = r.SleepJitter(ctx, 1800*time.Millisecond, 400*time.Millisecond)
 				continue
+			}
+
+			// 3) Fallback: if gGameStatus.finish is true and a generic OK modal is visible, dismiss it.
+			if isBattleConcludedInState(ctx, r.CDP) {
+				if clicked, _, _, err := r.ClickAnySelector(ctx,
+					SelectorTarget{Selector: "div#pop .pop-show .btn-usual-ok"},
+					SelectorTarget{Selector: "div#pop .btn-usual-ok"},
+				); err == nil && clicked {
+					report("[救援战斗] 战斗已结束，确认弹窗进入结算")
+					_ = r.SleepJitter(ctx, 1400*time.Millisecond, 400*time.Millisecond)
+					continue
+				}
 			}
 
 			// Battle network + JS state heartbeat stall check (120s with zero progress).

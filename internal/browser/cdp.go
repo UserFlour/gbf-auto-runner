@@ -320,7 +320,13 @@ func (c *CDPClient) readLoop(conn *websocket.Conn, closedCh chan struct{}) {
 }
 
 // Call invokes a raw CDP method and returns the JSON result.
+// Applies a default 15s per-call timeout if ctx has no deadline so a stalled renderer can never hang callers forever.
 func (c *CDPClient) Call(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, err
 	}
