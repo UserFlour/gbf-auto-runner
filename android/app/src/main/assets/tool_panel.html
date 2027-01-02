@@ -1,0 +1,1085 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>GBF Auto Runner · 工具台</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --card: #141a26;
+    --card-alt: #1b2434;
+    --border: rgba(212, 175, 55, 0.22);
+    --border-soft: rgba(255, 255, 255, 0.08);
+    --gold: #d4af37;
+    --gold-light: #f6e7b8;
+    --cyan: #38bdf8;
+    --green: #3fb950;
+    --red: #f85149;
+    --amber: #f0883e;
+    --text: #e6edf3;
+    --dim: #8b949e;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+    user-select: none;
+  }
+  input, textarea, select { user-select: text; font-family: inherit; }
+
+  /* Top Segmented Navigation */
+  .top-nav {
+    position: sticky; top: 0; z-index: 20;
+    background: rgba(11, 15, 23, 0.96);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border-soft);
+    padding: 10px 12px 8px;
+  }
+  .brand-row {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 10px; gap: 8px;
+  }
+  .brand-title {
+    font-size: 16px; font-weight: 700; color: var(--gold-light);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .status-pill {
+    font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+    background: rgba(139, 148, 158, 0.16); color: var(--dim);
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .status-pill.running { background: rgba(63, 185, 80, 0.18); color: #56d364; }
+  .status-pill.paused { background: rgba(248, 81, 73, 0.18); color: #ff7b72; }
+  .status-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+  .tabs {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+    background: #101520; padding: 4px; border-radius: 10px;
+    border: 1px solid var(--border-soft);
+  }
+  .tab-btn {
+    border: none; background: transparent; color: var(--dim);
+    padding: 11px 4px; border-radius: 8px; font-size: 13.5px; font-weight: 700;
+    cursor: pointer; transition: all .15s;
+  }
+  .tab-btn.active {
+    background: linear-gradient(180deg, #24334d 0%, #172133 100%);
+    color: var(--gold-light);
+    box-shadow: 0 1px 4px rgba(0,0,0,0.4), inset 0 0 0 1px rgba(212,175,55,0.35);
+  }
+
+  /* Views */
+  .view { display: none; padding: 12px 12px 28px; }
+  .view.active { display: block; }
+
+  /* Cards */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border-soft);
+    border-radius: 12px;
+    padding: 13px;
+    margin-bottom: 12px;
+  }
+  .card.gold-border { border-color: var(--border); }
+  .card-hd {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .card-title {
+    font-size: 13.5px; font-weight: 700; color: var(--gold-light);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .card-sub { font-size: 11.5px; color: var(--dim); }
+
+  /* Buttons */
+  .btn {
+    border: 1px solid var(--border-soft);
+    background: var(--card-alt); color: var(--text);
+    border-radius: 9px; padding: 10px 12px;
+    font-size: 13px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: transform .08s, filter .15s;
+  }
+  .btn:active { transform: scale(0.97); filter: brightness(1.12); }
+  .btn-primary {
+    background: linear-gradient(180deg, #2b74e8 0%, #1b56b8 100%);
+    border-color: #58a6ff; color: #fff;
+  }
+  .btn-success {
+    background: linear-gradient(180deg, #2ea043 0%, #1e7330 100%);
+    border-color: #3fb950; color: #fff;
+  }
+  .btn-danger {
+    background: linear-gradient(180deg, #da3633 0%, #a52422 100%);
+    border-color: #f85149; color: #fff;
+  }
+  .btn-gold {
+    background: linear-gradient(180deg, #3c3018 0%, #241c0d 100%);
+    border-color: var(--gold); color: var(--gold-light);
+  }
+  .btn-sm { padding: 9px 12px; font-size: 13px; border-radius: 8px; min-height: 38px; }
+  .btn-xs { padding: 6px 11px; font-size: 12px; border-radius: 7px; min-height: 32px; }
+  .btn-back-game {
+    padding: 9px 16px; font-size: 14px; font-weight: 700; border-radius: 10px;
+    min-height: 40px; letter-spacing: 0.3px;
+  }
+  .btn-row { display: flex; gap: 8px; }
+  .btn-row > .btn { flex: 1; }
+
+  /* Big Hero Action Buttons */
+  .hero-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .hero-btn {
+    padding: 13px 10px; border-radius: 12px; border: 1px solid transparent;
+    color: #fff; text-align: left; cursor: pointer;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .hero-btn:active { transform: scale(0.98); }
+  .hero-btn .t { font-size: 15px; font-weight: 700; }
+  .hero-btn .s { font-size: 11px; opacity: 0.85; }
+  .hero-self { background: linear-gradient(135deg, #1f6feb 0%, #15408a 100%); border-color: rgba(88,166,255,0.5); }
+  .hero-assist { background: linear-gradient(135deg, #238636 0%, #165423 100%); border-color: rgba(63,185,80,0.5); }
+  .hero-stop { background: linear-gradient(135deg, #cf222e 0%, #8e151d 100%); border-color: rgba(248,81,73,0.6); }
+
+  /* Progress & Task Summaries */
+  .progress-wrap {
+    height: 7px; background: #0c1018; border-radius: 999px; overflow: hidden;
+    margin: 8px 0; border: 1px solid var(--border-soft);
+  }
+  .progress-bar {
+    height: 100%; width: 0%; background: linear-gradient(90deg, #38bdf8, #3fb950);
+    transition: width .25s ease;
+  }
+  .step-box {
+    background: #0d121c; border: 1px solid var(--border-soft);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; color: #c9d1d9;
+    margin-bottom: 8px; word-break: break-word;
+  }
+  .summary-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 9px; border-radius: 8px; background: #101622;
+    margin-bottom: 6px; font-size: 12px;
+  }
+  .summary-item .name { font-weight: 600; color: var(--text); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 8px; }
+  .summary-item .stat { color: var(--dim); margin-right: 8px; font-variant-numeric: tabular-nums; }
+  .badge {
+    font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+    background: rgba(139,148,158,0.18); color: var(--dim);
+  }
+  .badge.ok { background: rgba(63,185,80,0.18); color: #56d364; }
+  .badge.run { background: rgba(56,189,248,0.18); color: #58a6ff; }
+  .badge.warn { background: rgba(240,136,62,0.2); color: #ffa657; }
+  .badge.err { background: rgba(248,81,73,0.18); color: #ff7b72; }
+
+  .log-console {
+    background: #090c12; border: 1px solid var(--border-soft); border-radius: 8px;
+    padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px; color: #9aa4b2; max-height: 170px; overflow-y: auto;
+    white-space: pre-wrap; word-break: break-all; line-height: 1.5;
+  }
+
+  /* Folder & Task Items */
+  .folder-box {
+    background: #101622; border: 1px solid var(--border-soft);
+    border-radius: 10px; margin-bottom: 10px; overflow: hidden;
+  }
+  .folder-hd {
+    display: flex; align-items: center; gap: 8px;
+    padding: 9px 10px; background: #182132;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .folder-name { font-weight: 700; font-size: 13px; color: var(--gold-light); flex: 1; }
+  .folder-body { padding: 8px; }
+  .folder-body.collapsed { display: none; }
+
+  .task-item {
+    background: var(--card-alt); border: 1px solid var(--border-soft);
+    border-radius: 9px; padding: 9px 10px; margin-bottom: 8px;
+  }
+  .task-item:last-child { margin-bottom: 0; }
+  .task-top { display: flex; align-items: center; gap: 8px; }
+  .task-chk { width: 20px; height: 20px; accent-color: var(--gold); flex-shrink: 0; }
+  .task-title { font-weight: 600; font-size: 13.5px; color: var(--text); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stepper {
+    display: inline-flex; align-items: center; gap: 2px;
+    background: #0d121c; border: 1px solid var(--border-soft); border-radius: 7px; padding: 2px;
+  }
+  .stepper button {
+    width: 26px; height: 26px; border: none; background: #1e283b; color: var(--gold-light);
+    border-radius: 5px; font-size: 15px; font-weight: 700; cursor: pointer;
+  }
+  .stepper span { min-width: 30px; text-align: center; font-size: 12.5px; font-weight: 700; color: var(--gold-light); }
+  .task-actions {
+    display: flex; align-items: center; gap: 6px; margin-top: 8px; padding-top: 7px;
+    border-top: 1px dashed rgba(255,255,255,0.08); flex-wrap: wrap;
+  }
+  .task-url { font-size: 10.5px; color: var(--dim); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Form controls */
+  .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 12px; color: var(--dim); font-weight: 600; }
+  .input, .textarea, .select {
+    width: 100%; background: #0d121c; color: var(--text);
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 8px;
+    padding: 9px 10px; font-size: 13.5px; outline: none;
+  }
+  .input:focus, .textarea:focus, .select:focus { border-color: var(--gold); }
+  .textarea { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; resize: vertical; }
+
+  .mode-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+  .mode-card {
+    background: #0d121c; border: 1px solid var(--border-soft);
+    border-radius: 10px; padding: 10px 12px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .mode-card.active {
+    background: rgba(56, 189, 248, 0.12);
+    border-color: var(--cyan);
+  }
+  .mode-card .mt { font-weight: 700; font-size: 13px; color: var(--text); }
+  .mode-card .ms { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+  .mode-card .radio {
+    width: 18px; height: 18px; border-radius: 50%;
+    border: 2px solid var(--dim); flex-shrink: 0;
+  }
+  .mode-card.active .radio {
+    border-color: var(--cyan);
+    background: radial-gradient(circle, var(--cyan) 45%, transparent 50%);
+  }
+
+  /* Toggle Switch */
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 0;
+  }
+  .switch { position: relative; width: 44px; height: 24px; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; background: #2c3545; border-radius: 999px; transition: .2s; cursor: pointer;
+  }
+  .slider:before {
+    content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px;
+    border-radius: 50%; background: #fff; transition: .2s;
+  }
+  .switch input:checked + .slider { background: #2ea043; }
+  .switch input:checked + .slider:before { transform: translateX(20px); }
+
+  /* Slider row */
+  .range-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .range-row input[type=range] { flex: 1; accent-color: var(--gold); }
+  .preset-row { display: flex; gap: 6px; margin-top: 8px; }
+  .preset-row .btn { flex: 1; padding: 6px 4px; font-size: 11.5px; }
+
+  /* Bookmark Manager */
+  .bm-item {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--card-alt); border: 1px solid var(--border-soft);
+    border-radius: 9px; padding: 8px 10px; margin-bottom: 8px;
+  }
+  .bm-swatch { width: 16px; height: 32px; border-radius: 4px; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.2); }
+  .bm-info { flex: 1; min-width: 0; }
+  .bm-name { font-weight: 600; font-size: 13px; color: var(--text); }
+  .bm-url { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .palette { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .pal-dot {
+    width: 28px; height: 28px; border-radius: 7px; border: 2px solid transparent; cursor: pointer;
+  }
+  .pal-dot.active { border-color: #fff; transform: scale(1.1); }
+
+  /* Modal */
+  .modal-mask {
+    position: fixed; inset: 0; z-index: 90;
+    background: rgba(0,0,0,0.68); display: none;
+    align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-mask.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 380px; background: var(--card);
+    border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+  }
+  .modal h3 { margin: 0 0 10px; font-size: 15px; color: var(--gold-light); }
+
+  /* Toast */
+  .toast {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%) translateY(20px);
+    background: rgba(20, 28, 42, 0.96); color: #fff; border: 1px solid var(--gold);
+    padding: 9px 16px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    opacity: 0; pointer-events: none; transition: all .2s; z-index: 120; max-width: 90vw;
+    text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,0.5);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  .empty-tip {
+    text-align: center; color: var(--dim); padding: 18px 10px; font-size: 12.5px;
+  }
+</style>
+</head>
+<body>
+
+<div class="top-nav">
+  <div class="brand-row">
+    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+      <div class="brand-title">⚔️ GBF 工具台</div>
+      <span class="status-pill" id="top-status-pill"><span class="dot"></span><span id="top-status-txt">空闲</span></span>
+    </div>
+    <button class="btn btn-gold btn-back-game" onclick="backToGame()">◀ 返回游戏</button>
+  </div>
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="home">控制台</button>
+    <button class="tab-btn" data-tab="plan">自发规划</button>
+    <button class="tab-btn" data-tab="assist">救援规划</button>
+    <button class="tab-btn" data-tab="bookmarks">书签管理</button>
+  </div>
+</div>
+
+<!-- VIEW 1: 控制台首页 -->
+<div class="view active" id="view-home">
+  <div class="card gold-border">
+    <div class="hero-actions">
+      <button class="hero-btn hero-self" id="btn-hero-self" onclick="toggleSelf()">
+        <span class="t" id="hero-self-t">▶ 开始自发</span>
+        <span class="s" id="hero-self-s">读取队列中...</span>
+      </button>
+      <button class="hero-btn hero-assist" id="btn-hero-assist" onclick="toggleAssist()">
+        <span class="t" id="hero-assist-t">▶ 开始救援</span>
+        <span class="s" id="hero-assist-s">读取配置中...</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-hd">
+      <span class="card-title">📊 当前进程</span>
+      <span class="card-sub" id="proc-counter">0 / 0</span>
+    </div>
+    <div class="step-box" id="proc-step">等待启动脚本</div>
+    <div class="progress-wrap"><div class="progress-bar" id="proc-bar"></div></div>
+    <div id="proc-summaries"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0 6px;">
+      <span class="card-sub">实时运行日志</span>
+      <button class="btn btn-xs" id="btn-toggle-logs" onclick="toggleLogs()">展开日志</button>
+    </div>
+    <div class="log-console" id="proc-logs" style="display:none;">等待启动脚本...</div>
+  </div>
+
+  <div class="card">
+    <div class="card-hd">
+      <span class="card-title">🔄 配置导出 / 导入（PC ↔ 手机）</span>
+    </div>
+    <textarea class="textarea" id="sync-input" rows="2" placeholder="粘贴 PC 端导出的 GBF1:... 配置串，或点下方导出生成"></textarea>
+    <div class="btn-row" style="margin-top:8px;">
+      <button class="btn btn-primary btn-sm" onclick="doExportConfig()">导出并复制</button>
+      <button class="btn btn-sm" onclick="doPasteClipboard()">读取剪贴板</button>
+      <button class="btn btn-success btn-sm" onclick="doImportConfig()">一键导入</button>
+    </div>
+    <div class="card-sub" id="sync-hint" style="margin-top:7px;">一键同步：书签、自发目录与队列、救援设置、界面设置</div>
+  </div>
+
+  <div class="card">
+    <div class="card-hd">
+      <span class="card-title">🌙 挂机舒适度与防烧屏</span>
+      <button class="btn btn-xs btn-gold" onclick="enterBlackout()">进入黑屏挂机</button>
+    </div>
+    <div class="switch-row">
+      <div>
+        <div style="font-size:13px;font-weight:600;">保持屏幕常亮</div>
+        <div class="card-sub">防止息屏冻结 WebView 战斗计时器</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="chk-keep-awake" checked onchange="onKeepAwakeChange(this.checked)">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div style="margin-top:8px;">
+      <div style="display:flex;justify-content:space-between;font-size:12.5px;">
+        <span style="color:var(--dim);">窗口亮度</span>
+        <span id="lbl-bright" style="color:var(--gold-light);font-weight:700;">系统默认</span>
+      </div>
+      <div class="range-row">
+        <input type="range" id="rng-bright" min="5" max="100" step="5" value="100" oninput="onBrightSlide(this.value)">
+      </div>
+      <div class="preset-row">
+        <button class="btn" onclick="setBrightPreset(10)">极暗</button>
+        <button class="btn" onclick="setBrightPreset(30)">30%</button>
+        <button class="btn" onclick="setBrightPreset(60)">60%</button>
+        <button class="btn" onclick="setBrightPreset(100)">100%</button>
+        <button class="btn" onclick="setBrightPreset(-1)">跟随系统</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- VIEW 2: 自发规划 -->
+<div class="view" id="view-plan">
+  <div class="card" style="padding:10px 12px;">
+    <div class="btn-row">
+      <button class="btn btn-gold btn-sm" onclick="captureCurrentQuest()">+ 录入当前选召</button>
+      <button class="btn btn-sm" onclick="openAddFolder()">+ 新建目录</button>
+    </div>
+    <div class="card-sub" style="margin-top:6px;">支持目录分组、批量勾选、轮次微调、排序与一键直达副本，改动自动保存</div>
+  </div>
+  <div id="plan-root"></div>
+</div>
+
+<!-- VIEW 3: 救援规划 -->
+<div class="view" id="view-assist">
+  <div class="card">
+    <div class="card-hd">
+      <span class="card-title">🎯 救援筛选条件</span>
+      <span class="card-sub" id="assist-save-badge">自动保存</span>
+    </div>
+    <div class="field-grid">
+      <div class="field">
+        <label>目标完成次数</label>
+        <input class="input" type="number" id="as-count" min="1" max="999" onchange="saveAssistAuto()">
+      </div>
+      <div class="field">
+        <label>Boss 最低血量 %（0不限）</label>
+        <input class="input" type="number" id="as-minhp" min="0" max="100" onchange="saveAssistAuto()">
+      </div>
+      <div class="field">
+        <label>最大参战人数（0不限）</label>
+        <input class="input" type="number" id="as-maxmem" min="0" max="30" onchange="saveAssistAuto()">
+      </div>
+      <div class="field">
+        <label>最大消耗 BP（0不限）</label>
+        <input class="input" type="number" id="as-maxbp" min="0" max="5" onchange="saveAssistAuto()">
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-hd">
+      <span class="card-title">⚔️ 进房战斗策略</span>
+    </div>
+    <div class="mode-cards" id="assist-modes">
+      <div class="mode-card" data-mode="finish" onclick="selectAssistMode('finish')">
+        <div>
+          <div class="mt">打完（Boss 击破或全灭）</div>
+          <div class="ms">进本自动开启 FULL AUTO，直到结算或我方全灭退房</div>
+        </div>
+        <div class="radio"></div>
+      </div>
+      <div class="mode-card" data-mode="turn_exit" onclick="selectAssistMode('turn_exit')">
+        <div>
+          <div class="mt">指定回合后退出</div>
+          <div class="ms">开启 FULL AUTO 打满指定攻击回合后自动退回救援列表</div>
+        </div>
+        <div class="radio"></div>
+      </div>
+      <div class="mode-card" data-mode="wanpan" onclick="selectAssistMode('wanpan')">
+        <div>
+          <div class="mt">摸一下就退（Wanpan）</div>
+          <div class="ms">不按 FA，直接点击 Attack 摸到贡献后立刻退房换下一场</div>
+        </div>
+        <div class="radio"></div>
+      </div>
+    </div>
+    <div class="field" id="as-turns-wrap" style="margin-top:10px;display:none;">
+      <label>打满多少回合后退出（1~99）</label>
+      <input class="input" type="number" id="as-turns" min="1" max="99" onchange="saveAssistAuto()">
+    </div>
+  </div>
+</div>
+
+<!-- VIEW 4: 书签管理 -->
+<div class="view" id="view-bookmarks">
+  <div class="card" style="padding:10px 12px;">
+    <div class="btn-row">
+      <button class="btn btn-gold btn-sm" onclick="openBookmarkModal(-1)">+ 收藏当前页 / 新建</button>
+    </div>
+    <div class="card-sub" style="margin-top:6px;">点书签标题可直接跳转，展开【副屏】时底部书签条会自动路由到副屏</div>
+  </div>
+  <div id="bm-list"></div>
+</div>
+
+<!-- Generic Modal (Task / Folder / Bookmark Editor) -->
+<div class="modal-mask" id="modal-mask" onclick="if(event.target===this) closeModal()">
+  <div class="modal" id="modal-body"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const B = window.GbfToolBridge || null;
+
+let planDoc = { folders: [], tasks: [] };
+let assistCfg = { targetCount: 10, minBossHP: 0, maxMembers: 0, maxBP: 0, battleMode: 'finish', exitAfterTurns: 2 };
+let bmSnap = { data: [], config: {} };
+let logsExpanded = false;
+let toastTimer = null;
+
+const PALETTE = [
+  '#297fc8', '#20a48f', '#259a80', '#238636', '#d51330',
+  '#b51e22', '#de3a7c', '#c96883', '#731dc9', '#400040',
+  '#efb983', '#ffeb3b', '#8dc3dd', '#efcdce', '#eee3c8', '#334155'
+];
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function backToGame() {
+  if (B && B.switchToMain) B.switchToMain();
+}
+
+// --- Tabs ---
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.tab;
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + tab));
+    if (tab === 'plan') loadPlan();
+    if (tab === 'assist') loadAssist();
+    if (tab === 'bookmarks') loadBookmarks();
+  });
+});
+
+// --- Status Polling ---
+function refreshStatus() {
+  if (!B || !B.getStatusJSON) return;
+  try {
+    const st = JSON.parse(B.getStatusJSON() || '{}');
+    const running = !!st.running;
+    const mode = st.mode || '';
+    const state = st.state || '空闲';
+    const step = st.currentStep || '等待启动脚本';
+    const ok = st.succeeded || 0;
+    const fail = st.failed || 0;
+    const target = st.target || 0;
+
+    const pill = document.getElementById('top-status-pill');
+    const pillTxt = document.getElementById('top-status-txt');
+    pill.className = 'status-pill' + (running ? ' running' : (state === '已暂停' || state === '部分失败' ? ' paused' : ''));
+    pillTxt.textContent = running ? (st.currentTask || state) : state;
+
+    const btnSelf = document.getElementById('btn-hero-self');
+    const btnAssist = document.getElementById('btn-hero-assist');
+    if (running && mode === 'self') {
+      btnSelf.className = 'hero-btn hero-stop';
+      document.getElementById('hero-self-t').textContent = '⏹ 停止自发';
+      document.getElementById('hero-self-s').textContent = `${st.currentTask || ''} (${ok}/${target})`;
+    } else {
+      btnSelf.className = 'hero-btn hero-self';
+      document.getElementById('hero-self-t').textContent = '▶ 开始自发';
+      const enabledTasks = (planDoc.tasks || []).filter(t => t.enabled && t.count > 0);
+      const totalRounds = enabledTasks.reduce((a, b) => a + (b.count || 0), 0);
+      document.getElementById('hero-self-s').textContent = enabledTasks.length ? `已选 ${enabledTasks.length} 项 · 共 ${totalRounds} 轮` : '尚未勾选任务';
+    }
+
+    if (running && mode === 'assist') {
+      btnAssist.className = 'hero-btn hero-stop';
+      document.getElementById('hero-assist-t').textContent = '⏹ 停止救援';
+      document.getElementById('hero-assist-s').textContent = `已完成 ${ok}/${target}（败 ${fail}）`;
+    } else {
+      btnAssist.className = 'hero-btn hero-assist';
+      document.getElementById('hero-assist-t').textContent = '▶ 开始救援';
+      const modeName = assistCfg.battleMode === 'wanpan' ? '摸一下退' : (assistCfg.battleMode === 'turn_exit' ? `${assistCfg.exitAfterTurns}T退` : '打完');
+      document.getElementById('hero-assist-s').textContent = `目标 ${assistCfg.targetCount} 次 · ${modeName}`;
+    }
+
+    document.getElementById('proc-counter').textContent = target > 0 ? `成功 ${ok} / 失败 ${fail} / 目标 ${target}` : state;
+    document.getElementById('proc-step').textContent = step;
+    const pct = target > 0 ? Math.min(100, Math.round(((ok + fail) / target) * 100)) : 0;
+    document.getElementById('proc-bar').style.width = pct + '%';
+
+    const sums = Array.isArray(st.summaries) ? st.summaries : [];
+    const sumEl = document.getElementById('proc-summaries');
+    if (sums.length > 0) {
+      sumEl.innerHTML = sums.map(s => {
+        let cls = 'badge';
+        if (s.status === '全部成功') cls += ' ok';
+        else if (s.status === '运行中') cls += ' run';
+        else if (s.status === '已达上限' || s.status === '已暂停') cls += ' warn';
+        else if (s.status && s.status.includes('失败')) cls += ' err';
+        return `<div class="summary-item">
+          <span class="name">${esc(s.name)}</span>
+          <span class="stat">${s.succeeded}/${s.target}${s.failed ? ' (败' + s.failed + ')' : ''}</span>
+          <span class="${cls}">${esc(s.status || '等待中')}</span>
+        </div>`;
+      }).join('');
+    } else {
+      sumEl.innerHTML = '';
+    }
+
+    const logs = Array.isArray(st.logs) ? st.logs : [];
+    const logEl = document.getElementById('proc-logs');
+    if (logs.length > 0) {
+      logEl.textContent = logs.slice(-30).join('\n');
+      if (logsExpanded) logEl.scrollTop = logEl.scrollHeight;
+    }
+  } catch (_) {}
+}
+
+function toggleSelf() {
+  if (!B) return;
+  try {
+    B.toggleRun();
+    refreshStatus();
+  } catch (e) { showToast('启动失败：' + e); }
+}
+
+function toggleAssist() {
+  if (!B) return;
+  try {
+    B.toggleAssist();
+    refreshStatus();
+  } catch (e) { showToast('启动失败：' + e); }
+}
+
+function toggleLogs() {
+  logsExpanded = !logsExpanded;
+  const el = document.getElementById('proc-logs');
+  el.style.display = logsExpanded ? 'block' : 'none';
+  document.getElementById('btn-toggle-logs').textContent = logsExpanded ? '收起日志' : '展开日志';
+  if (logsExpanded) el.scrollTop = el.scrollHeight;
+}
+
+// --- Config Sync (PC <-> Mobile) ---
+function doExportConfig() {
+  if (!B) return;
+  try {
+    const code = B.exportConfigString();
+    document.getElementById('sync-input').value = code;
+    B.copyToClipboard(code);
+    document.getElementById('sync-hint').textContent = `✅ 已导出并复制到剪贴板（${code.length} 字符）`;
+    showToast(`已复制配置串（${code.length} 字符）`);
+  } catch (e) {
+    showToast('导出失败：' + e);
+  }
+}
+
+function doPasteClipboard() {
+  if (!B) return;
+  const txt = (B.getClipboardText() || '').trim();
+  if (!txt) { showToast('剪贴板为空'); return; }
+  document.getElementById('sync-input').value = txt;
+  showToast('已填入剪贴板内容');
+}
+
+function doImportConfig() {
+  if (!B) return;
+  let raw = (document.getElementById('sync-input').value || '').trim();
+  if (!raw) {
+    raw = (B.getClipboardText() || '').trim();
+    if (raw) document.getElementById('sync-input').value = raw;
+  }
+  if (!raw) { showToast('请先粘贴 GBF1:... 配置串'); return; }
+  try {
+    const res = JSON.parse(B.importConfigString(raw) || '{}');
+    const parts = [];
+    if (res.bookmarks) parts.push('书签');
+    if (res.plan) parts.push('自发队列');
+    if (res.assist) parts.push('救援设置');
+    if (res.uiSettings) parts.push('界面设置');
+    loadPlan();
+    loadAssist();
+    loadBookmarks();
+    refreshStatus();
+    const msg = '✅ 导入成功：' + (parts.length ? parts.join(' / ') : '配置已更新');
+    document.getElementById('sync-hint').textContent = msg;
+    showToast(msg);
+  } catch (e) {
+    document.getElementById('sync-hint').textContent = '❌ 导入失败：' + e;
+    showToast('导入失败：' + e);
+  }
+}
+
+// --- Comfort & Display ---
+function enterBlackout() { if (B && B.enterBlackout) B.enterBlackout(); }
+function onKeepAwakeChange(on) { if (B && B.setKeepAwake) B.setKeepAwake(!!on); }
+function onBrightSlide(val) {
+  const n = Number(val);
+  document.getElementById('lbl-bright').textContent = n + '%';
+  if (B && B.setBrightness) B.setBrightness(n / 100.0);
+}
+function setBrightPreset(pct) {
+  if (pct < 0) {
+    document.getElementById('lbl-bright').textContent = '系统默认';
+    if (B && B.setBrightness) B.setBrightness(-1.0);
+    return;
+  }
+  document.getElementById('rng-bright').value = pct;
+  onBrightSlide(pct);
+}
+
+// --- Plan (Self-Host Queue with Folders) ---
+function loadPlan() {
+  if (!B || !B.getTasksJSON) return;
+  try {
+    planDoc = JSON.parse(B.getTasksJSON() || '{"folders":[],"tasks":[]}');
+    if (!Array.isArray(planDoc.folders)) planDoc.folders = [];
+    if (!Array.isArray(planDoc.tasks)) planDoc.tasks = [];
+    renderPlan();
+    refreshStatus();
+  } catch (_) {}
+}
+
+function savePlan() {
+  if (!B || !B.saveTasksJSON) return;
+  try {
+    planDoc = JSON.parse(B.saveTasksJSON(JSON.stringify(planDoc)) || '{"folders":[],"tasks":[]}');
+    renderPlan();
+    refreshStatus();
+  } catch (e) { showToast('保存失败：' + e); }
+}
+
+function renderTaskCard(t, idx) {
+  return `<div class="task-item">
+    <div class="task-top">
+      <input class="task-chk" type="checkbox" ${t.enabled ? 'checked' : ''} onchange="toggleTask(${idx}, this.checked)">
+      <div class="task-title" onclick="jumpQuest(${idx})">${esc(t.name)}</div>
+      <div class="stepper">
+        <button onclick="stepTaskCount(${idx}, -1)">−</button>
+        <span>${t.count || 1}</span>
+        <button onclick="stepTaskCount(${idx}, 1)">+</button>
+      </div>
+    </div>
+    <div class="task-url">${esc((t.questUrl || '').replace('https://game.granbluefantasy.jp/', ''))}</div>
+    <div class="task-actions">
+      <button class="btn btn-xs" onclick="jumpQuest(${idx})">直达</button>
+      <button class="btn btn-xs" onclick="moveTaskOrder(${idx}, -1)">▲</button>
+      <button class="btn btn-xs" onclick="moveTaskOrder(${idx}, 1)">▼</button>
+      <button class="btn btn-xs" onclick="openEditTask(${idx})">编辑/移目录</button>
+      <button class="btn btn-xs" style="color:var(--red);margin-left:auto;" onclick="deleteTask(${idx})">删除</button>
+    </div>
+  </div>`;
+}
+
+function renderPlan() {
+  const root = document.getElementById('plan-root');
+  const folders = planDoc.folders || [];
+  const tasks = planDoc.tasks || [];
+  let html = '';
+
+  const ungrouped = tasks.map((t, i) => ({ t, i })).filter(x => !x.t.folderId);
+  if (ungrouped.length > 0) {
+    html += `<div class="card"><div class="card-hd"><span class="card-title">📌 未分组任务</span><span class="card-sub">${ungrouped.length} 项</span></div>`;
+    html += ungrouped.map(x => renderTaskCard(x.t, x.i)).join('');
+    html += `</div>`;
+  }
+
+  folders.forEach((f, fi) => {
+    const fTasks = tasks.map((t, i) => ({ t, i })).filter(x => x.t.folderId === f.id);
+    const allChecked = fTasks.length > 0 && fTasks.every(x => x.t.enabled);
+    html += `<div class="folder-box">
+      <div class="folder-hd">
+        <button class="btn btn-xs" onclick="toggleFolderCollapse(${fi})">${f.collapsed ? '▶' : '▼'}</button>
+        <input class="task-chk" type="checkbox" ${allChecked ? 'checked' : ''} onchange="toggleFolderAll('${esc(f.id)}', this.checked)">
+        <div class="folder-name" onclick="toggleFolderCollapse(${fi})">${esc(f.name)} <span style="font-weight:400;color:var(--dim);font-size:11px;">(${fTasks.length})</span></div>
+        <button class="btn btn-xs" onclick="renameFolder(${fi})">改名</button>
+        <button class="btn btn-xs" style="color:var(--red);" onclick="deleteFolder(${fi})">删</button>
+      </div>
+      <div class="folder-body ${f.collapsed ? 'collapsed' : ''}">
+        ${fTasks.length ? fTasks.map(x => renderTaskCard(x.t, x.i)).join('') : '<div class="empty-tip">目录内暂无任务，点任务的「编辑/移目录」可移入</div>'}
+      </div>
+    </div>`;
+  });
+
+  if (!tasks.length && !folders.length) {
+    html = '<div class="card"><div class="empty-tip">暂无自发任务<br>请先在游戏中打开任意副本的【选召唤石】页面，再点上方「+ 录入当前选召」</div></div>';
+  }
+  root.innerHTML = html;
+}
+
+function toggleTask(idx, on) { planDoc.tasks[idx].enabled = !!on; savePlan(); }
+function stepTaskCount(idx, delta) {
+  let c = (planDoc.tasks[idx].count || 1) + delta;
+  if (c < 1) c = 1;
+  if (c > 999) c = 999;
+  planDoc.tasks[idx].count = c;
+  savePlan();
+}
+function jumpQuest(idx) {
+  const u = planDoc.tasks[idx].questUrl;
+  if (u && B && B.navigateMain) { B.navigateMain(u); B.switchToMain(); }
+}
+function moveTaskOrder(idx, dir) {
+  const t = planDoc.tasks[idx];
+  const fid = t.folderId || '';
+  const siblings = planDoc.tasks.map((x, i) => ({ x, i })).filter(o => (o.x.folderId || '') === fid);
+  const pos = siblings.findIndex(o => o.i === idx);
+  const swapPos = pos + dir;
+  if (swapPos < 0 || swapPos >= siblings.length) return;
+  const targetIdx = siblings[swapPos].i;
+  const tmp = planDoc.tasks[idx];
+  planDoc.tasks[idx] = planDoc.tasks[targetIdx];
+  planDoc.tasks[targetIdx] = tmp;
+  savePlan();
+}
+function deleteTask(idx) {
+  planDoc.tasks.splice(idx, 1);
+  savePlan();
+  showToast('已删除任务');
+}
+function toggleFolderCollapse(fi) { planDoc.folders[fi].collapsed = !planDoc.folders[fi].collapsed; savePlan(); }
+function toggleFolderAll(fid, on) {
+  planDoc.tasks.forEach(t => { if (t.folderId === fid) t.enabled = !!on; });
+  savePlan();
+}
+function openAddFolder() {
+  openModal(`<h3>新建目录</h3>
+    <div class="field"><label>目录名称</label><input class="input" id="m-fname" placeholder="如：日课 / 复兴 / 3.0"></div>
+    <div class="btn-row" style="margin-top:12px;">
+      <button class="btn btn-sm" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary btn-sm" onclick="confirmAddFolder()">创建</button>
+    </div>`);
+}
+function confirmAddFolder() {
+  const name = (document.getElementById('m-fname').value || '').trim();
+  if (!name) return;
+  planDoc.folders.push({ id: 'folder_' + Date.now(), name, collapsed: false });
+  closeModal();
+  savePlan();
+  showToast('已创建目录：' + name);
+}
+function renameFolder(fi) {
+  const f = planDoc.folders[fi];
+  openModal(`<h3>重命名目录</h3>
+    <div class="field"><label>新名称</label><input class="input" id="m-rfname" value="${esc(f.name)}"></div>
+    <div class="btn-row" style="margin-top:12px;">
+      <button class="btn btn-sm" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary btn-sm" onclick="confirmRenameFolder(${fi})">保存</button>
+    </div>`);
+}
+function confirmRenameFolder(fi) {
+  const name = (document.getElementById('m-rfname').value || '').trim();
+  if (!name) return;
+  planDoc.folders[fi].name = name;
+  closeModal();
+  savePlan();
+}
+function deleteFolder(fi) {
+  const f = planDoc.folders[fi];
+  planDoc.folders.splice(fi, 1);
+  planDoc.tasks.forEach(t => { if (t.folderId === f.id) t.folderId = ''; });
+  savePlan();
+  showToast('已删除目录（内含任务已移至未分组）');
+}
+
+function openEditTask(idx) {
+  const t = planDoc.tasks[idx];
+  const opts = `<option value="">未分组</option>` + (planDoc.folders || []).map(f =>
+    `<option value="${esc(f.id)}" ${t.folderId === f.id ? 'selected' : ''}>${esc(f.name)}</option>`
+  ).join('');
+  openModal(`<h3>编辑自发任务</h3>
+    <div class="field"><label>任务名称</label><input class="input" id="m-tname" value="${esc(t.name)}"></div>
+    <div class="field" style="margin-top:8px;"><label>执行轮次</label><input class="input" type="number" id="m-tcnt" min="1" max="999" value="${t.count || 1}"></div>
+    <div class="field" style="margin-top:8px;"><label>所属目录</label><select class="select" id="m-tfolder">${opts}</select></div>
+    <div class="btn-row" style="margin-top:12px;">
+      <button class="btn btn-sm" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary btn-sm" onclick="confirmEditTask(${idx})">保存</button>
+    </div>`);
+}
+function confirmEditTask(idx) {
+  const t = planDoc.tasks[idx];
+  t.name = (document.getElementById('m-tname').value || '').trim() || t.name;
+  t.count = Math.max(1, Math.min(999, parseInt(document.getElementById('m-tcnt').value, 10) || 1));
+  t.folderId = document.getElementById('m-tfolder').value || '';
+  closeModal();
+  savePlan();
+  showToast('任务已更新');
+}
+
+function captureCurrentQuest() {
+  const url = B && B.getCurrentMainUrl ? (B.getCurrentMainUrl() || '') : '';
+  if (!url.includes('#quest/supporter/') && !url.includes('#replicard/supporter/') && !url.includes('#event/sequenceraid')) {
+    showToast('请先在主界面进入副本的【选召唤石】页面再录入');
+    return;
+  }
+  const opts = `<option value="">未分组</option>` + (planDoc.folders || []).map(f =>
+    `<option value="${esc(f.id)}">${esc(f.name)}</option>`
+  ).join('');
+  openModal(`<h3>录入当前选召副本</h3>
+    <div class="card-sub" style="margin-bottom:8px;word-break:break-all;">${esc(url)}</div>
+    <div class="field"><label>任务名称</label><input class="input" id="m-qname" placeholder="如：武极 / 大巴 / 沙盒"></div>
+    <div class="field" style="margin-top:8px;"><label>执行轮次</label><input class="input" type="number" id="m-qcnt" min="1" max="999" value="1"></div>
+    <div class="field" style="margin-top:8px;"><label>放入目录</label><select class="select" id="m-qfolder">${opts}</select></div>
+    <div class="btn-row" style="margin-top:12px;">
+      <button class="btn btn-sm" onclick="closeModal()">取消</button>
+      <button class="btn btn-gold btn-sm" onclick="confirmCaptureQuest('${esc(url)}')">确认录入</button>
+    </div>`);
+}
+function confirmCaptureQuest(url) {
+  const name = (document.getElementById('m-qname').value || '').trim() || '自发副本';
+  const count = Math.max(1, Math.min(999, parseInt(document.getElementById('m-qcnt').value, 10) || 1));
+  const folderId = document.getElementById('m-qfolder').value || '';
+  planDoc.tasks.push({ id: 'task_' + Date.now(), name, questUrl: url, enabled: true, count, folderId });
+  closeModal();
+  savePlan();
+  showToast('已录入：' + name);
+}
+
+// --- Assist Config ---
+function loadAssist() {
+  if (!B || !B.getAssistJSON) return;
+  try {
+    assistCfg = JSON.parse(B.getAssistJSON() || '{}');
+    document.getElementById('as-count').value = assistCfg.targetCount || 10;
+    document.getElementById('as-minhp').value = assistCfg.minBossHP || 0;
+    document.getElementById('as-maxmem').value = assistCfg.maxMembers || 0;
+    document.getElementById('as-maxbp').value = assistCfg.maxBP || 0;
+    document.getElementById('as-turns').value = assistCfg.exitAfterTurns || 2;
+    syncAssistModeUI(assistCfg.battleMode || 'finish');
+    refreshStatus();
+  } catch (_) {}
+}
+
+function syncAssistModeUI(mode) {
+  document.querySelectorAll('#assist-modes .mode-card').forEach(c => {
+    c.classList.toggle('active', c.dataset.mode === mode);
+  });
+  document.getElementById('as-turns-wrap').style.display = mode === 'turn_exit' ? 'flex' : 'none';
+}
+
+function selectAssistMode(mode) {
+  assistCfg.battleMode = mode;
+  syncAssistModeUI(mode);
+  saveAssistAuto();
+}
+
+function saveAssistAuto() {
+  if (!B || !B.saveAssistJSON) return;
+  assistCfg.targetCount = parseInt(document.getElementById('as-count').value, 10) || 10;
+  assistCfg.minBossHP = parseInt(document.getElementById('as-minhp').value, 10) || 0;
+  assistCfg.maxMembers = parseInt(document.getElementById('as-maxmem').value, 10) || 0;
+  assistCfg.maxBP = parseInt(document.getElementById('as-maxbp').value, 10) || 0;
+  assistCfg.exitAfterTurns = parseInt(document.getElementById('as-turns').value, 10) || 2;
+  try {
+    assistCfg = JSON.parse(B.saveAssistJSON(JSON.stringify(assistCfg)) || '{}');
+    document.getElementById('assist-save-badge').textContent = '✓ 已保存';
+    setTimeout(() => { document.getElementById('assist-save-badge').textContent = '自动保存'; }, 1500);
+    refreshStatus();
+  } catch (e) { showToast('保存失败：' + e); }
+}
+
+// --- Bookmarks Manager ---
+function loadBookmarks() {
+  if (!B || !B.getBookmarksJSON) return;
+  try {
+    bmSnap = JSON.parse(B.getBookmarksJSON() || '{"data":[],"config":{}}');
+    if (!Array.isArray(bmSnap.data)) bmSnap.data = [];
+    renderBookmarks();
+  } catch (_) {}
+}
+
+function saveBookmarks() {
+  if (!B || !B.saveBookmarksJSON) return;
+  try {
+    bmSnap = JSON.parse(B.saveBookmarksJSON(JSON.stringify(bmSnap)) || '{"data":[],"config":{}}');
+    renderBookmarks();
+  } catch (e) { showToast('保存书签失败：' + e); }
+}
+
+function renderBookmarks() {
+  const box = document.getElementById('bm-list');
+  const list = bmSnap.data || [];
+  if (!list.length) {
+    box.innerHTML = '<div class="card"><div class="empty-tip">暂无书签</div></div>';
+    return;
+  }
+  box.innerHTML = list.map((it, i) => `
+    <div class="bm-item">
+      <div class="bm-swatch" style="background:${esc(it.background || '#297fc8')}"></div>
+      <div class="bm-info" onclick="jumpBookmark(${i})">
+        <div class="bm-name">${esc(it.name || it.url)}</div>
+        <div class="bm-url">${esc(it.url)} · 序号 ${it.index || 1}${it.parent ? ' · 子项#' + it.parent : ''}</div>
+      </div>
+      <button class="btn btn-xs" onclick="openBookmarkModal(${i})">编辑</button>
+      <button class="btn btn-xs" style="color:var(--red);" onclick="deleteBookmark(${i})">删</button>
+    </div>
+  `).join('');
+}
+
+function jumpBookmark(idx) {
+  const u = bmSnap.data[idx].url;
+  if (!u || u === 'none') return;
+  if (B && B.executeBookmark) { B.executeBookmark(u); }
+}
+
+let editingBmColor = '#297fc8';
+function openBookmarkModal(idx) {
+  const isNew = idx < 0;
+  const curUrl = (B && B.getCurrentMainUrl ? B.getCurrentMainUrl() : '').replace('https://game.granbluefantasy.jp/', '') || '#mypage';
+  const it = isNew ? { name: '', url: curUrl, background: '#297fc8', index: (bmSnap.data.length + 1), parent: 0 } : bmSnap.data[idx];
+  editingBmColor = it.background || '#297fc8';
+  const palHtml = PALETTE.map(c =>
+    `<div class="pal-dot ${c.toLowerCase() === editingBmColor.toLowerCase() ? 'active' : ''}" style="background:${c}" onclick="pickBmColor('${c}', this)"></div>`
+  ).join('');
+  openModal(`<h3>${isNew ? '添加书签' : '编辑书签'}</h3>
+    <div class="field"><label>名称</label><input class="input" id="m-bname" value="${esc(it.name)}" placeholder="如：大巴 / 共斗 / 仓库"></div>
+    <div class="field" style="margin-top:8px;"><label>目标地址（#开头或 back/reload）</label><input class="input" id="m-burl" value="${esc(it.url)}"></div>
+    <div class="field" style="margin-top:8px;"><label>排序权重（1~100）</label><input class="input" type="number" id="m-bidx" min="1" max="100" value="${it.index || 1}"></div>
+    <div class="field" style="margin-top:8px;"><label>按钮配色</label><div class="palette">${palHtml}</div></div>
+    <div class="btn-row" style="margin-top:14px;">
+      <button class="btn btn-sm" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary btn-sm" onclick="confirmSaveBookmark(${idx})">保存</button>
+    </div>`);
+}
+function pickBmColor(c, el) {
+  editingBmColor = c;
+  document.querySelectorAll('.pal-dot').forEach(d => d.classList.remove('active'));
+  el.classList.add('active');
+}
+function confirmSaveBookmark(idx) {
+  const url = (document.getElementById('m-burl').value || '').trim();
+  if (!url) { showToast('地址不能为空'); return; }
+  const item = {
+    name: (document.getElementById('m-bname').value || '').trim() || url.replace(/^#/, ''),
+    url,
+    background: editingBmColor,
+    index: Math.max(1, Math.min(100, parseInt(document.getElementById('m-bidx').value, 10) || 1)),
+    parent: idx >= 0 ? (bmSnap.data[idx].parent || 0) : 0
+  };
+  if (idx >= 0) bmSnap.data[idx] = item;
+  else bmSnap.data.push(item);
+  closeModal();
+  saveBookmarks();
+  showToast('书签已保存');
+}
+function deleteBookmark(idx) {
+  bmSnap.data.splice(idx, 1);
+  saveBookmarks();
+  showToast('已删除书签');
+}
+
+// --- Modal Helpers ---
+function openModal(html) {
+  document.getElementById('modal-body').innerHTML = html;
+  document.getElementById('modal-mask').classList.add('open');
+}
+function closeModal() {
+  document.getElementById('modal-mask').classList.remove('open');
+}
+
+// --- Boot ---
+window.__gbfToolRefresh = () => {
+  loadPlan();
+  loadAssist();
+  loadBookmarks();
+  refreshStatus();
+};
+
+loadPlan();
+loadAssist();
+loadBookmarks();
+refreshStatus();
+setInterval(refreshStatus, 1000);
+</script>
+</body>
+</html>

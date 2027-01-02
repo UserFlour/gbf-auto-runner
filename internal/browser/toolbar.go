@@ -1,9 +1,14 @@
+//go:build windows
+
 package browser
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
+
+	"gbf-auto-runner/internal/configsync"
 )
 
 //go:embed assets/toolbar.js
@@ -211,6 +216,69 @@ func (h *Host) installDebugToolbar() error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("bind __gbfTarouAjax: %w", err)
+	}
+
+	if err := h.wv.Bind("__gbfConfigExport", func() (string, error) {
+		var b configsync.Bundle
+		if h.bookmarks != nil {
+			if raw, err := json.Marshal(h.bookmarks.Snapshot()); err == nil {
+				b.Bookmarks = raw
+			}
+		}
+		if h.planCtrl != nil {
+			if raw, err := h.planCtrl.GetTasksJSON(); err == nil && len(bytes.TrimSpace([]byte(raw))) > 0 {
+				b.Plan = json.RawMessage(raw)
+			}
+			if raw, err := h.planCtrl.GetAssistJSON(); err == nil && len(bytes.TrimSpace([]byte(raw))) > 0 {
+				b.Assist = json.RawMessage(raw)
+			}
+		}
+		if h.uiSettings != nil {
+			if raw, err := json.Marshal(h.uiSettings.Get()); err == nil {
+				b.UISettings = raw
+			}
+		}
+		return configsync.Encode(b)
+	}); err != nil {
+		return fmt.Errorf("bind __gbfConfigExport: %w", err)
+	}
+
+	if err := h.wv.Bind("__gbfConfigImport", func(code string) (string, error) {
+		b, err := configsync.Decode(code)
+		if err != nil {
+			return "", err
+		}
+		var res configsync.ImportResult
+		if h.bookmarks != nil && len(bytes.TrimSpace(b.Bookmarks)) > 0 {
+			if err := h.bookmarks.SaveJSON(string(b.Bookmarks)); err != nil {
+				return "", fmt.Errorf("导入书签失败: %w", err)
+			}
+			res.Bookmarks = true
+		}
+		if h.planCtrl != nil && len(bytes.TrimSpace(b.Plan)) > 0 {
+			if _, err := h.planCtrl.SaveTasksJSON(string(b.Plan)); err != nil {
+				return "", fmt.Errorf("导入自发规划失败: %w", err)
+			}
+			res.Plan = true
+		}
+		if h.planCtrl != nil && len(bytes.TrimSpace(b.Assist)) > 0 {
+			if _, err := h.planCtrl.SaveAssistJSON(string(b.Assist)); err != nil {
+				return "", fmt.Errorf("导入救援配置失败: %w", err)
+			}
+			res.Assist = true
+		}
+		if h.uiSettings != nil && len(bytes.TrimSpace(b.UISettings)) > 0 {
+			saved, err := h.uiSettings.SaveJSON(string(b.UISettings))
+			if err != nil {
+				return "", fmt.Errorf("导入界面设置失败: %w", err)
+			}
+			h.SyncSubViewVisuals(saved.Zoom, saved.Brightness)
+			res.UISettings = true
+		}
+		out, err := json.Marshal(res)
+		return string(out), err
+	}); err != nil {
+		return fmt.Errorf("bind __gbfConfigImport: %w", err)
 	}
 
 	h.wv.Init(gbfInitJS)

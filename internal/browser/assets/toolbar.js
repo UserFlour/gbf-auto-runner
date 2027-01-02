@@ -1537,6 +1537,16 @@
 						</div>
 
 						<div class="card">
+							<div class="card-title"><span>配置导出 / 导入（PC ↔ 手机）</span></div>
+							<textarea id="cfg-sync-input" rows="2" placeholder="点击导出生成 GBF1:... 同步串，或粘贴同步串后点导入" style="width:100%;box-sizing:border-box;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:6px;font-family:Consolas,monospace;font-size:11px;resize:vertical;margin-bottom:6px;"></textarea>
+							<div style="display:flex;gap:6px;">
+								<button class="btn btn-sm" id="btn-cfg-export" style="flex:1;background:#1f6feb;color:#fff;border-color:#388bfd;">导出并复制</button>
+								<button class="btn btn-sm" id="btn-cfg-import" style="flex:1;background:#238636;color:#fff;border-color:#2ea043;">导入配置</button>
+							</div>
+							<div class="hint" id="cfg-sync-status">包含：书签、自发规划（含目录）、救援配置、缩放/亮度与通知设置</div>
+						</div>
+
+						<div class="card">
 							<div class="card-title"><span>调试录制（Debug）</span></div>
 							<button class="btn btn-debug-off" id="btn-debug">Debug 录制：关</button>
 							<div class="hint" id="debug-status">启动自发/救援时自动开启；记录页面、点击、抓包、脚本状态与失败现场快照</div>
@@ -2787,7 +2797,76 @@
 				bmSnap = JSON.parse(raw);
 				syncBmOptionsUI();
 				renderBookmarkManagerList();
+				if (typeof window.__gbfBookmarkApplySnapshot === 'function') {
+					window.__gbfBookmarkApplySnapshot(bmSnap);
+				}
 			}).catch(() => {});
+		}
+
+		// 配置导出 / 导入（PC ↔ 手机一键同步）
+		const cfgSyncInput = shadow.getElementById('cfg-sync-input');
+		const cfgSyncStatus = shadow.getElementById('cfg-sync-status');
+		const btnCfgExport = shadow.getElementById('btn-cfg-export');
+		const btnCfgImport = shadow.getElementById('btn-cfg-import');
+
+		if (btnCfgExport && cfgSyncInput) {
+			btnCfgExport.addEventListener('click', () => {
+				if (typeof window.__gbfConfigExport !== 'function') return;
+				window.__gbfConfigExport().then((code) => {
+					cfgSyncInput.value = code || '';
+					cfgSyncInput.focus();
+					cfgSyncInput.select();
+					let copied = false;
+					if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+						navigator.clipboard.writeText(code).then(() => {
+							cfgSyncStatus.style.color = '#3fb950';
+							cfgSyncStatus.textContent = '已导出并复制到剪贴板（' + code.length + ' 字符）';
+						}).catch(() => {
+							try { copied = document.execCommand('copy'); } catch (_) {}
+							cfgSyncStatus.style.color = '#3fb950';
+							cfgSyncStatus.textContent = (copied ? '已导出并复制（' : '已生成同步串（请手动复制，') + code.length + ' 字符）';
+						});
+					} else {
+						try { copied = document.execCommand('copy'); } catch (_) {}
+						cfgSyncStatus.style.color = '#3fb950';
+						cfgSyncStatus.textContent = (copied ? '已导出并复制（' : '已生成同步串（请手动复制，') + code.length + ' 字符）';
+					}
+				}).catch((err) => {
+					cfgSyncStatus.style.color = '#f85149';
+					cfgSyncStatus.textContent = '导出失败：' + (err && err.message ? err.message : String(err));
+				});
+			});
+		}
+
+		if (btnCfgImport && cfgSyncInput) {
+			btnCfgImport.addEventListener('click', () => {
+				if (typeof window.__gbfConfigImport !== 'function') return;
+				const raw = (cfgSyncInput.value || '').trim();
+				if (!raw) {
+					cfgSyncStatus.style.color = '#d29922';
+					cfgSyncStatus.textContent = '请先在上方输入框粘贴 GBF1:... 配置字符串';
+					return;
+				}
+				window.__gbfConfigImport(raw).then((resRaw) => {
+					let parts = [];
+					try {
+						const r = JSON.parse(resRaw || '{}');
+						if (r.bookmarks) parts.push('书签');
+						if (r.plan) parts.push('自发队列');
+						if (r.assist) parts.push('救援设置');
+						if (r.uiSettings) parts.push('界面设置');
+					} catch (_) {}
+					loadSavedUISettings();
+					loadPlanTasks();
+					loadAssistConfig();
+					loadBookmarks();
+					cfgSyncStatus.style.color = '#3fb950';
+					cfgSyncStatus.textContent = '导入成功：' + (parts.length ? parts.join(' / ') : '配置已更新');
+				}).catch((err) => {
+					cfgSyncStatus.style.color = '#f85149';
+					cfgSyncStatus.textContent = '导入失败：' + (err && err.message ? err.message : String(err));
+				});
+			});
 		}
 
 		shadow.getElementById('btn-bm-add').addEventListener('click', () => {

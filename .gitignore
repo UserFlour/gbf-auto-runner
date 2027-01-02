@@ -16,3 +16,13 @@ assets/templates/
 Thumbs.db
 .vscode/
 .idea/
+
+# Android build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/app/libs/*.aar
+android/app/libs/*.jar
+android/local.properties
+*.apk
+*.aab
