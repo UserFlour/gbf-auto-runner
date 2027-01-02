@@ -413,7 +413,9 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 			return QuestLoopResult{Succeeded: succeededRuns, Failed: failedRuns, Target: cfg.MaxRuns}, err
 		}
 
-		// Handle transient "Processing. Please wait." force popup by clicking OK to reload instead of aborting.
+		// Handle transient "Processing. Please wait.", client network disconnects (F-001-*),
+		// and any mid-battle / result force popup (when create_quest did NOT fail) by clicking OK
+		// to reload and resume instead of falsely triggering the daily-limit circuit breaker.
 		forcePopup := checkForcePopup(ctx, r.CDP)
 		if forcePopup == "processing" {
 			if clicked, _, _, err := r.ClickAnySelector(ctx,
@@ -428,9 +430,25 @@ func RunQuestLoop(ctx context.Context, r *Runner, cfg QuestLoopConfig) (QuestLoo
 			continue
 		}
 
-		// Circuit-breaker: if create_quest returned 4xx/5xx or game error page/modal appeared,
-		// stop retrying this quest (e.g. daily host limit reached), dismiss the force error modal
-		// so it never bleeds into the next queued task, and move on.
+		isMidBattleOrResult := strings.Contains(currentURL, "#raid") || strings.Contains(currentURL, "#result")
+		if !createQuestFailed.Load() && (forcePopup == "network" || (forcePopup == "error" && isMidBattleOrResult)) {
+			if clicked, _, _, err := r.ClickAnySelector(ctx,
+				SelectorTarget{Selector: "div#pop-force .btn-usual-ok"},
+				SelectorTarget{Selector: "div#pop-force .btn-usual-close"},
+			); err == nil && clicked {
+				lastAutoClickAt = time.Time{}
+				lastBattleNetUnix.Store(time.Now().UnixNano())
+				report("[恢复] 检测到网络断线/通信错误弹窗，点击确认重载并继续当前轮次")
+			} else {
+				report("[恢复] 检测到网络断线/通信错误弹窗，刷新页面重试")
+				_, _ = r.CDP.Eval(ctx, "location.reload(false)")
+			}
+			_ = r.SleepJitter(ctx, 2200*time.Millisecond, 500*time.Millisecond)
+			continue
+		}
+
+		// Circuit-breaker: only when create_quest returned 4xx/5xx or a non-network fatal error
+		// appeared outside an active battle/result (e.g. supporter screen host limit reached).
 		if createQuestFailed.Load() || forcePopup == "error" {
 			cbReason := fmt.Sprintf("开本失败/错误弹窗熔断 (createQuestFailed=%v, forcePopup=%s)", createQuestFailed.Load(), forcePopup)
 			r.RecordFailure(ctx, buildFailureReport("circuit_breaker", cbReason))

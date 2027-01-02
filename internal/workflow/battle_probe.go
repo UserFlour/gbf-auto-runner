@@ -47,7 +47,8 @@ func isMeaningfulBattleWSFrame(params json.RawMessage) bool {
 
 // checkForcePopup inspects force-modal / error-page containers and returns:
 //   - "processing" for transient "Processing. Please wait." modals,
-//   - "error" for fatal game error modals or error pages,
+//   - "network" for client-side / transient network disconnect modals (e.g. Error Code F-001-*),
+//   - "error" for fatal backend error modals (e.g. B-001-*) or error pages,
 //   - "" otherwise.
 func checkForcePopup(ctx context.Context, cdp CDPDriver) string {
 	v, err := cdp.Eval(ctx, `(() => {
@@ -59,6 +60,9 @@ func checkForcePopup(ctx context.Context, cdp CDPDriver) string {
 					const txt = (forcePop.innerText || forcePop.textContent || '').toLowerCase();
 					if (txt.includes('processing') || txt.includes('処理中')) {
 						return 'processing';
+					}
+					if (txt.includes('f-001') || txt.includes('network error') && !txt.includes('b-001')) {
+						return 'network';
 					}
 				}
 			}

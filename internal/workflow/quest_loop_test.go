@@ -273,3 +273,85 @@ func TestRunQuestLoopCircuitBreakerDismissesForcePopupForNextTask(t *testing.T) 
 		t.Fatalf("expected circuit breaker to dismiss #pop-force before returning, dismissClicks=%d visible=%v", dismissClicks, forcePopupVisible)
 	}
 }
+
+func TestRunQuestLoopNetworkErrorInRaidRecoversWithoutCircuitBreaker(t *testing.T) {
+	var mu sync.Mutex
+	netErrPopupVisible := false
+	okClicks := 0
+
+	mock := &mockCDPDriver{
+		url: "https://game.granbluefantasy.jp/#raid_multi/47723346843",
+		evalFn: func(expr string) (any, error) {
+			if strings.Contains(expr, "common-pop-error.pop-show") {
+				mu.Lock()
+				vis := netErrPopupVisible
+				mu.Unlock()
+				if vis {
+					return "network", nil
+				}
+				return "", nil
+			}
+			return nil, nil
+		},
+		findFn: func(selector, _ string) (browser.ElementRect, error) {
+			mu.Lock()
+			vis := netErrPopupVisible
+			mu.Unlock()
+			if vis && selector == "div#pop-force .btn-usual-ok" {
+				return browser.ElementRect{Found: true, Visible: true, Width: 106, Height: 27}, nil
+			}
+			return browser.ElementRect{Found: false}, nil
+		},
+	}
+	mock.clickFn = func(_, _ float64) error {
+		mu.Lock()
+		okClicks++
+		netErrPopupVisible = false
+		mu.Unlock()
+		// After reloading from network error, battle finishes normally.
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			mock.mu.Lock()
+			mock.url = "https://game.granbluefantasy.jp/#result_multi/47723346843"
+			mock.mu.Unlock()
+			params, _ := json.Marshal(map[string]any{
+				"response": map[string]any{
+					"url":    "https://game.granbluefantasy.jp/resultmulti/content/index/47723346843",
+					"status": 200,
+				},
+			})
+			mock.emit(browser.CDPEvent{Method: "Network.responseReceived", Params: params})
+		}()
+		return nil
+	}
+
+	// Simulate entering raid cleanly first, then popping up F-001 network disconnect mid-battle.
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		mu.Lock()
+		netErrPopupVisible = true
+		mu.Unlock()
+	}()
+
+	r := NewRunner(mock, "", "", log.New(io.Discard, "", 0))
+	cfg := DefaultQuestLoopConfig()
+	cfg.TaskName = "极巴"
+	cfg.MaxRuns = 1
+	cfg.PollInterval = 15 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	res, err := RunQuestLoop(ctx, r, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.StopReason != "" || res.Succeeded != 1 || res.Failed != 0 {
+		t.Fatalf("expected clean recovery without circuit breaker, got %+v", res)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if okClicks == 0 {
+		t.Fatalf("expected network error OK button to be clicked")
+	}
+}

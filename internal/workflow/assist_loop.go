@@ -424,13 +424,16 @@ func RunAssistLoop(ctx context.Context, r *Runner, cfg AssistConfig, onProgress 
 			return QuestLoopResult{Succeeded: succeeded, Failed: failed, Target: cfg.TargetCount}, err
 		}
 
-		// Recover from transient "Processing. Please wait." force modals.
-		if checkForcePopup(ctx, r.CDP) == "processing" {
+		// Recover from transient "Processing. Please wait." or network disconnect (F-001) force modals.
+		forcePopup := checkForcePopup(ctx, r.CDP)
+		if forcePopup == "processing" || forcePopup == "network" || (forcePopup == "error" && strings.Contains(currentURL, "#raid")) {
 			_, _, _, _ = r.ClickAnySelector(ctx,
 				SelectorTarget{Selector: "div#pop-force .btn-usual-ok"},
 				SelectorTarget{Selector: "div#pop-force .btn-usual-close"},
 			)
-			report("[恢复] 检测到服务器处理中弹窗 (Processing)，点击确认等待重载")
+			lastAutoClickAt = time.Time{}
+			lastBattleNetUnix.Store(time.Now().UnixNano())
+			report("[恢复] 检测到处理中/网络断线弹窗 (" + forcePopup + ")，点击确认等待重载")
 			_ = r.SleepJitter(ctx, 2000*time.Millisecond, 500*time.Millisecond)
 			continue
 		}
